@@ -11152,6 +11152,230 @@ console.log("ROUND50_NODE_PASS");
     assert "DOC-2026-050" in html_s and "核心结论——系统稳定运行……" in html_s
 
 
+def test_round51_qt_wm_reflow_sheet_tiered_org_and_doc_kwsum_testsumm_e2e():
+    """第 51 轮：验证 Qt 防泄密水印配置与容器子项重排、Excel 三档阶梯累进计费与多工作表整理器、Word 关键词要点摘录表与测试验收结论表端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 防泄密水印配置 + 容器内子组件 2 列宫格重排与自适应高度
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 51,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [{
+      name: "主页",
+      widgets: [
+        { id: "grp1", type: "ctrl_group_box", title: "监测组", x: 40, y: 40, w: 420, h: 300 },
+        { id: "c1", type: "kpi", title: "卡1", parentId: "grp1", x: 5, y: 50, w: 120, h: 80 },
+        { id: "c2", type: "kpi", title: "卡2", parentId: "grp1", x: 250, y: 55, w: 120, h: 80 },
+        { id: "c3", type: "kpi", title: "卡3", parentId: "grp1", x: 18, y: 170, w: 120, h: 80 },
+        { id: "c4", type: "kpi", title: "卡4", parentId: "grp1", x: 210, y: 180, w: 120, h: 80 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const wm = scr.configureScreenWatermark({ text: "商业秘密 · 严禁外传", opacity: 0.18, angle: -30 });
+assert.equal(wm.ok, true);
+assert.equal(scr.dashboard.config.canvas.watermarkText, "商业秘密 · 严禁外传");
+assert.equal(scr.dashboard.config.canvas.watermarkOpacity, 0.18);
+assert.equal(scr.dashboard.config.canvas.watermarkAngle, -30);
+
+scr.selectedId = "grp1";
+const rf = scr.reflowContainerChildren({ layout: "grid2", gap: 10, pad: 12, autoFitHeight: true });
+assert.equal(rf.ok, true);
+assert.equal(rf.reflowedCount, 4);
+const kids = scr.widgets.filter((w) => w.parentId === "grp1");
+assert.equal(kids[0].x, 12);
+assert.equal(kids[0].y, 46); // 34 header + 12 pad
+assert.equal(kids[1].y, 46);
+assert.equal(kids[2].y, 136); // 46 + 80 + 10
+assert.equal(scr.widgets[0].h, 228); // 136 + 80 + 12
+
+// 2. Excel 三档阶梯累进计费公式列 + 多工作表排序与重命名整理器
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 51,
+  config: {
+    sheets: [
+      {
+        name: "用电明细",
+        rows: 8, cols: 6,
+        cells: {
+          "0,0": { value: "户号" }, "0,1": { value: "用电量" },
+          "1,0": { value: "H01" },  "1,1": { value: 150 },
+          "2,0": { value: "H02" },  "2,1": { value: 300 },
+          "3,0": { value: "H03" },  "3,1": { value: 500 },
+        },
+      },
+      { name: "汇总总览", rows: 5, cols: 4, cells: {} },
+      { name: "历史归档", rows: 5, cols: 4, cells: {} },
+    ],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+const tc = rpt._addTieredCalcColumn({ t1: 200, t2: 400, r1: 0.5, r2: 0.6, r3: 0.8, header: "阶梯电费", appendTotal: true });
+assert.equal(tc.ok, true);
+assert.equal(tc.formulaCount, 3);
+assert.equal(tc.totalRow, 4);
+assert.equal(rpt.sheet.cells["1,2"].value, "=ROUND(IF(B2<=200, B2*0.5, IF(B2<=400, 100+(B2-200)*0.6, 220+(B2-400)*0.8)), 2)");
+assert.equal(rpt.sheet.cells["4,2"].value, "=SUM(C2:C4)");
+
+// 整理工作表顺序：将「汇总总览」移至首位并编号
+const org = rpt._applySheetOrganizer([
+  { oldIdx: 1, name: "01 汇总总览" },
+  { oldIdx: 0, name: "02 用电明细" },
+  { oldIdx: 2, name: "03 历史归档" },
+]);
+assert.equal(org.ok, true);
+assert.equal(org.activeSheetIdx, 1); // 原活动表 0 已迁移至索引 1
+assert.equal(rpt.report.config.sheets[0].name, "01 汇总总览");
+assert.equal(rpt.report.config.sheets[1].name, "02 用电明细");
+
+// 3. Word 按关键词提取专题要点摘录汇总表 + 测试验证与验收结论表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、运行分析" },
+    { id: "p1", type: "paragraph", text: "迎峰度夏期间局部线路存在重载风险，需提前制定整改方案。" },
+    { id: "p2", type: "paragraph", text: "常规巡检总体平稳正常。" },
+    { id: "h2", type: "heading", level: 1, text: "二、设备消缺" },
+    { id: "p3", type: "paragraph", text: "主变冷却系统告警已全部闭环整改完毕。" },
+  ],
+};
+const ks = doc._extractKeywordSummarySection({ keywords: "风险, 整改, 告警", title: "风险与整改摘录表", position: "bottom" });
+assert.equal(ks.ok, true);
+assert.equal(ks.count, 2); // p1 与 p3
+const ksTbl = doc.config.blocks.find((b) => b.id === ks.tableId);
+assert.equal(ksTbl.staticGrid.rows, 3);
+assert.equal(ksTbl.staticGrid.cells["1,1"].display, "一、运行分析");
+assert.equal(ksTbl.staticGrid.cells["2,1"].display, "二、设备消缺");
+
+const tsRes = doc._insertTestSummaryTable({ preset: "perf" });
+assert.equal(tsRes.ok, true);
+const tsTbl = doc.config.blocks.find((b) => b.id === tsRes.tableId);
+assert.equal(tsTbl.staticGrid.rows, 5);
+assert.equal(tsTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(tsTbl.staticGrid.colWidths), false);
+assert.equal(tsTbl.staticGrid.cells["1,4"].display, "通过");
+
+// 4. 三端命令面板均收录第 51 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("watermark_cfg") && scrIds.includes("reflow_container"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("tiered_calc_col") && shIds.includes("sheet_organizer"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("extract_kw_summary") && docIds.includes("insert_test_summary_tbl"));
+
+console.log("ROUND51_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-51 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND51_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：三档阶梯累进嵌套 IF 公式 + SUM 合计精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "阶梯电费",
+            "rows": 5, "cols": 3,
+            "cells": {
+                "0,0": {"value": "用电量"}, "0,1": {"value": "阶梯电费"},
+                "1,0": {"value": 150}, "1,1": {"value": "=ROUND(IF(A2<=200, A2*0.5, IF(A2<=400, 100+(A2-200)*0.6, 220+(A2-400)*0.8)), 2)"},
+                "2,0": {"value": 300}, "2,1": {"value": "=ROUND(IF(A3<=200, A3*0.5, IF(A3<=400, 100+(A3-200)*0.6, 220+(A3-400)*0.8)), 2)"},
+                "3,0": {"value": 500}, "3,1": {"value": "=ROUND(IF(A4<=200, A4*0.5, IF(A4<=400, 100+(A4-200)*0.6, 220+(A4-400)*0.8)), 2)"},
+                "4,0": {"value": "合计"}, "4,1": {"value": "=SUM(B2:B4)", "style": {"bold": True, "borderBottom": "double"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["B2"].value) - 75.0) < 1e-6
+    assert abs(float(ws["B3"].value) - 160.0) < 1e-6
+    assert abs(float(ws["B4"].value) - 300.0) < 1e-6
+    assert abs(float(ws["B5"].value) - 535.0) < 1e-6
+
+    # 6. Word 专题要点摘录表 + 测试验收结论表双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_ts", "type": "table", "title": "系统性能压测指标验收结论表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 168, "1": 112, "2": 112, "3": 118, "4": 110},
+                "cells": {
+                    "0,0": {"display": "性能指标"}, "0,1": {"display": "验收基线"}, "0,2": {"display": "实测结果"}, "0,3": {"display": "余量评估"}, "0,4": {"display": "验收结论"},
+                    "1,0": {"display": "P99 响应时间"}, "1,1": {"display": "≤ 200 ms"}, "1,2": {"display": "68 ms"}, "1,3": {"display": "优于基线 66%"}, "1,4": {"display": "通过", "style": {"bg": "#DCFCE7", "bold": True}},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round51_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 系统性能压测指标验收结论表" in xml_s and "68 ms" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round51_doc").decode("utf-8")
+    assert "系统性能压测指标验收结论表" in html_s and "优于基线 66%" in html_s
+
+
+
 
 
 

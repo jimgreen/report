@@ -15288,6 +15288,8 @@ export class SheetDesigner {
       { id: "unit_convert_hdr", label: "数值列单位量级一键换算并同步改写表头 (元↔万元 / kW→MW)", kbd: "", kw: "单位 换算 量级 万元 兆瓦 表头 同步 unit convert scale", run: () => this._openUnitConvertModal() },
       { id: "composite_dup_audit", label: "选区多列联合主键查重标亮与频次标注 (只检不删)", kbd: "", kw: "联合主键 查重 重复 高亮 标亮 频次 审计 composite duplicate", run: () => this._openCompositeDupModal() },
       { id: "data_quality_sheet", label: "当前表一键生成「数据质量体检评分表 (空值/唯一/类型)」", kbd: "", kw: "数据质量 体检 评分 空值率 唯一值 分布 data quality profile", run: () => this._buildDataQualitySheet() },
+      { id: "tiered_calc_col", label: "选区用量 / 业绩列派生「三档阶梯累进计费 / 提成」公式列", kbd: "", kw: "阶梯 电价 提成 累进 分档 计费 公式 tiered step rate", run: () => this._openTieredCalcModal() },
+      { id: "sheet_organizer", label: "工作簿多工作表批量排序与重命名整理器 (A→Z / 调序)", kbd: "", kw: "工作表 排序 整理 重命名 顺序 目录 sheet organizer reorder", run: () => this._openSheetOrganizerModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -21959,6 +21961,338 @@ export class SheetDesigner {
     const cleanCnt = profiles.filter((p) => p.grade === "需清洗").length;
     showToast(`已生成「${sheetName}」（扫描 ${profiles.length} 列 × ${totalRows} 行，${cleanCnt} 列需清洗）`, cleanCnt ? "warn" : "ok");
     return { ok: true, sheetName, colCount: profiles.length, rowCount: totalRows, needCleanCount: cleanCnt, profiles };
+  }
+
+  /**
+   * 借鉴电力阶梯电价/销售阶梯提成/工程分段计费：按两档分界点 (t1, t2) 与三档费率 (r1, r2, r3)
+   * 在选区首列右侧派生原生三档累进嵌套 IF 公式列并可选追加末行 =SUM(...) 合计（单步撤销）
+   * @param {object} opts { t1, t2, r1, r2, r3, header?, format?: 'number2'|'currency', appendTotal?: boolean }
+   */
+  _addTieredCalcColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生阶梯计费公式列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const t1 = Number(opts.t1 ?? 200);
+    const t2 = Number(opts.t2 ?? 400);
+    const rate1 = Number(opts.r1 ?? 0.5);
+    const rate2 = Number(opts.r2 ?? 0.6);
+    const rate3 = Number(opts.r3 ?? 0.8);
+    if (![t1, t2, rate1, rate2, rate3].every(Number.isFinite) || t1 <= 0 || t2 <= t1) {
+      showToast("阶梯阈值须满足 0 < 一档上限 < 二档上限，且各档费率有效", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const srcL = colToLetters(srcCol);
+    const dstL = colToLetters(dstCol);
+    const header = String(opts.header || "阶梯计费").trim() || "阶梯计费";
+    const fmt = opts.format === "currency" ? "currency" : "number2";
+    const appendTotal = opts.appendTotal !== false;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      if (parseN(cells[`${r},${srcCol}`]?.value) !== null) rowsHit.push(r);
+    }
+    if (!rowsHit.length) {
+      showToast("选区首列未检测到有效的用量 / 业绩数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const base1 = Number((t1 * rate1).toFixed(6));
+    const base12 = Number((t1 * rate1 + (t2 - t1) * rate2).toFixed(6));
+
+    this.snapshot(`派生三档阶梯累进计费列 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hdrRow = !rowsHit.includes(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${dstCol}`]?.value ? selR1 - 1 : -1);
+    const note = `三档阶梯：≤${t1}×${rate1}；${t1}~${t2}×${rate2}；>${t2}×${rate3}`;
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        comment: note,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    rowsHit.forEach((r) => {
+      const ref = `${srcL}${r + 1}`;
+      cells[`${r},${dstCol}`] = {
+        value: `=ROUND(IF(${ref}<=${t1}, ${ref}*${rate1}, IF(${ref}<=${t2}, ${base1}+(${ref}-${t1})*${rate2}, ${base12}+(${ref}-${t2})*${rate3})), 2)`,
+        style: { format: fmt, align: "right", border: true },
+      };
+    });
+
+    let totalRow = -1;
+    if (appendTotal) {
+      totalRow = rowsHit[rowsHit.length - 1] + 1;
+      if (totalRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = totalRow + 1;
+      const firstR = rowsHit[0] + 1;
+      const lastR = rowsHit[rowsHit.length - 1] + 1;
+      const lblCol = Math.max(0, srcCol - 1);
+      if (!cells[`${totalRow},${lblCol}`]?.value) {
+        cells[`${totalRow},${lblCol}`] = { value: "阶梯合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      }
+      cells[`${totalRow},${dstCol}`] = {
+        value: `=SUM(${dstL}${firstR}:${dstL}${lastR})`,
+        style: { format: fmt, align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: dstCol, r2: totalRow >= 0 ? totalRow : selR2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${header}」三档累进动态公式列（${rowsHit.length} 行）`, "ok");
+    return { ok: true, dstCol, formulaCount: rowsHit.length, totalRow };
+  }
+
+  /** 打开「三档阶梯累进计费 / 提成公式列」弹窗 */
+  _openTieredCalcModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetTieredCalcModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTieredCalcModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:450px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>三档阶梯累进计费 / 提成公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>经典阶梯预设</span>
+            <select id="stcPreset" class="input-sm">
+              <option value="elec" selected>阶梯电价（≤200×0.5 / 200~400×0.6 / >400×0.8）</option>
+              <option value="sales">销售阶梯提成（≤100×5% / 100~300×8% / >300×12%）</option>
+              <option value="water">阶梯水费（≤15×3.5 / 15~30×5.0 / >30×7.5）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>一档上限</span>
+              <input id="stcT1" type="number" step="any" class="input-sm mono" value="200" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>二档上限</span>
+              <input id="stcT2" type="number" step="any" class="input-sm mono" value="400" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>一档费率</span>
+              <input id="stcR1" type="number" step="any" class="input-sm mono" value="0.5" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>二档费率</span>
+              <input id="stcR2" type="number" step="any" class="input-sm mono" value="0.6" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>三档费率</span>
+              <input id="stcR3" type="number" step="any" class="input-sm mono" value="0.8" />
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="stcHdr" class="input-sm" value="阶梯电费" />
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;height:28px;">
+              <input type="checkbox" id="stcTotal" checked /> 末行追加 SUM 合计
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stcRun">生成阶梯公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const presetData = {
+      elec: { t1: 200, t2: 400, r1: 0.5, r2: 0.6, r3: 0.8, hdr: "阶梯电费" },
+      sales: { t1: 100, t2: 300, r1: 0.05, r2: 0.08, r3: 0.12, hdr: "阶梯提成" },
+      water: { t1: 15, t2: 30, r1: 3.5, r2: 5.0, r3: 7.5, hdr: "阶梯水费" },
+    };
+    const pSel = mask.querySelector("#stcPreset");
+    pSel.onchange = () => {
+      const p = presetData[pSel.value] || presetData.elec;
+      mask.querySelector("#stcT1").value = p.t1;
+      mask.querySelector("#stcT2").value = p.t2;
+      mask.querySelector("#stcR1").value = p.r1;
+      mask.querySelector("#stcR2").value = p.r2;
+      mask.querySelector("#stcR3").value = p.r3;
+      mask.querySelector("#stcHdr").value = p.hdr;
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stcClose").onclick = close;
+    mask.querySelector("#stcCancel").onclick = close;
+    mask.querySelector("#stcRun").onclick = () => {
+      const res = this._addTieredCalcColumn({
+        t1: Number(mask.querySelector("#stcT1").value),
+        t2: Number(mask.querySelector("#stcT2").value),
+        r1: Number(mask.querySelector("#stcR1").value),
+        r2: Number(mask.querySelector("#stcR2").value),
+        r3: Number(mask.querySelector("#stcR3").value),
+        header: mask.querySelector("#stcHdr").value,
+        format: "currency",
+        appendTotal: mask.querySelector("#stcTotal").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 多工作表台账整理：按指定次序与名称批量重排工作簿全部工作表，并自动维护当前活动表索引（单步撤销）
+   * @param {Array<{oldIdx:number, name:string}>} entries
+   */
+  _applySheetOrganizer(entries = []) {
+    const sheets = this.report?.config?.sheets || [];
+    if (!sheets.length || !Array.isArray(entries) || entries.length !== sheets.length) {
+      showToast("工作表整理参数无效", "warn");
+      return { ok: false, sheetCount: sheets.length };
+    }
+    const oldToNew = new Map();
+    const usedNames = new Set();
+    const nextSheets = [];
+    for (let i = 0; i < entries.length; i++) {
+      const oi = Number(entries[i]?.oldIdx);
+      if (!Number.isInteger(oi) || oi < 0 || oi >= sheets.length || oldToNew.has(oi)) {
+        showToast("工作表索引映射异常，操作已取消", "warn");
+        return { ok: false, sheetCount: sheets.length };
+      }
+      oldToNew.set(oi, i);
+      const rawName = String(entries[i]?.name || sheets[oi].name || `Sheet${i + 1}`).replace(/[\\/?*[\]:]/g, "_").trim().slice(0, 31) || `Sheet${i + 1}`;
+      let safeName = rawName;
+      let k = 2;
+      while (usedNames.has(safeName)) safeName = `${rawName.slice(0, 26)}_${k++}`;
+      usedNames.add(safeName);
+      nextSheets.push({ ...sheets[oi], name: safeName });
+    }
+
+    this.snapshot(`批量整理 ${nextSheets.length} 张工作表顺序与名称`);
+    this.report.config.sheets = nextSheets;
+    const prevAct = Number(this.activeSheetIdx || 0);
+    this.activeSheetIdx = oldToNew.has(prevAct) ? oldToNew.get(prevAct) : 0;
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已更新 ${nextSheets.length} 张工作表顺序与名称`, "ok");
+    return { ok: true, sheetCount: nextSheets.length, activeSheetIdx: this.activeSheetIdx };
+  }
+
+  /** 打开「工作簿多工作表批量排序与重命名整理器」弹窗 */
+  _openSheetOrganizerModal() {
+    const sheets = this.report?.config?.sheets || [];
+    if (!sheets.length) return;
+    const old = document.getElementById("sheetOrganizerModal");
+    if (old) old.remove();
+    const draft = sheets.map((s, idx) => ({
+      oldIdx: idx,
+      name: String(s.name || `Sheet${idx + 1}`),
+      cellCount: Object.values(s.cells || {}).filter((c) => c && String(c.value ?? "").trim() !== "").length,
+    }));
+
+    const mask = document.createElement("div");
+    mask.id = "sheetOrganizerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>多工作表排序与批量整理 (${draft.length} 表)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="ssoClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs" id="ssoSortAz">按名称 A→Z</button>
+            <button type="button" class="btn btn-xs" id="ssoSortZa">按名称 Z→A</button>
+            <button type="button" class="btn btn-xs" id="ssoAddNum">加序号前缀 (01 )</button>
+            <button type="button" class="btn btn-xs" id="ssoStripNum">去序号前缀</button>
+          </div>
+          <div style="max-height:280px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;border-collapse:collapse;">
+              <thead>
+                <tr>
+                  <th style="width:44px;text-align:center;">序</th>
+                  <th>工作表名称</th>
+                  <th style="width:74px;text-align:center;">非空格</th>
+                  <th style="width:84px;text-align:center;">调序</th>
+                </tr>
+              </thead>
+              <tbody id="ssoBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="ssoCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="ssoApply">应用整理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const tbody = mask.querySelector("#ssoBody");
+    const renderRows = () => {
+      tbody.innerHTML = draft.map((d, i) => `
+        <tr>
+          <td class="mono" style="text-align:center;">${i + 1}</td>
+          <td style="padding:0;"><input data-sso-name="${i}" class="input-sm" style="border:none;border-radius:0;background:transparent;" value="${esc(d.name)}" /></td>
+          <td class="mono" style="text-align:center;">${d.cellCount}</td>
+          <td style="text-align:center;">
+            <button type="button" class="btn btn-xs btn-ghost" data-sso-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-sso-dn="${i}" ${i === draft.length - 1 ? "disabled" : ""}>↓</button>
+          </td>
+        </tr>`).join("");
+      tbody.querySelectorAll("[data-sso-name]").forEach((inp) => {
+        inp.oninput = () => { draft[Number(inp.dataset.ssoName)].name = inp.value; };
+      });
+      tbody.querySelectorAll("[data-sso-up]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.ssoUp);
+          if (i > 0) { [draft[i - 1], draft[i]] = [draft[i], draft[i - 1]]; renderRows(); }
+        };
+      });
+      tbody.querySelectorAll("[data-sso-dn]").forEach((btn) => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.ssoDn);
+          if (i < draft.length - 1) { [draft[i + 1], draft[i]] = [draft[i], draft[i + 1]]; renderRows(); }
+        };
+      });
+    };
+    renderRows();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#ssoClose").onclick = close;
+    mask.querySelector("#ssoCancel").onclick = close;
+    mask.querySelector("#ssoSortAz").onclick = () => { draft.sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true })); renderRows(); };
+    mask.querySelector("#ssoSortZa").onclick = () => { draft.sort((a, b) => b.name.localeCompare(a.name, "zh-CN", { numeric: true })); renderRows(); };
+    mask.querySelector("#ssoAddNum").onclick = () => {
+      draft.forEach((d, i) => {
+        const clean = d.name.replace(/^\s*\d{1,2}[\s._\-、]+/, "").trim();
+        d.name = `${String(i + 1).padStart(2, "0")} ${clean || `Sheet${i + 1}`}`;
+      });
+      renderRows();
+    };
+    mask.querySelector("#ssoStripNum").onclick = () => {
+      draft.forEach((d) => { d.name = d.name.replace(/^\s*\d{1,2}[\s._\-、]+/, "").trim() || d.name; });
+      renderRows();
+    };
+    mask.querySelector("#ssoApply").onclick = () => {
+      const res = this._applySheetOrganizer(draft.map((d) => ({ oldIdx: d.oldIdx, name: d.name })));
+      if (res.ok) close();
+    };
   }
 
   /**

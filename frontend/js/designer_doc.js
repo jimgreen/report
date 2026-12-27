@@ -19459,6 +19459,8 @@ export class DocDesigner {
       { id: "expr_inspect", label: "清点全文 #{...} 动态绑定并批量换数据集", kbd: "", kw: "绑定 表达式 数据集 替换", run: () => this._openExpressionsInspectorModal() },
       { id: "batch_highlight", label: "全文关键词批量荧光高亮 / 清除高亮", kbd: "", kw: "高亮 荧光 关键词 标注", run: () => this._openBatchHighlightModal() },
       { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
+      { id: "extract_kw_summary", label: "按专题关键词一键提取全文「专题要点摘录汇总表」", kbd: "", kw: "关键词 摘录 汇总 专题 提取 风险 成果 keyword summary extract", run: () => this._openKeywordSummaryModal() },
+      { id: "insert_test_summary_tbl", label: "一键插入「系统测试验证与验收报告结论表」", kbd: "", kw: "测试 验收 回归 压测 安全 结论 报告 test summary acceptance", run: () => this._openTestSummaryModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -25239,6 +25241,318 @@ export class DocDesigner {
     this.renderStage?.();
     showToast(`已完成出版级破折号 (——) 与省略号 (……) 规范化（共修正 ${changedCount} 处）`, "ok");
     return { ok: true, changedCount };
+  }
+
+  /**
+   * 借鉴长篇报告专题提炼：按指定主题关键词组扫描全文正文与提示框，自动提取命中段落所属章节与原文，
+   * 一键生成规范 4 列「专题要点摘录汇总表」（单步撤销）
+   * @param {object} opts { keywords: string|string[], title?: string, position?: 'bottom'|'after_selected' }
+   */
+  _extractKeywordSummarySection(opts = {}) {
+    if (!this.config) return { ok: false, count: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法生成专题要点摘录表", "warn");
+      return { ok: false, count: 0 };
+    }
+    const rawKws = Array.isArray(opts.keywords)
+      ? opts.keywords
+      : String(opts.keywords || "").split(/[,，;；、\s]+/);
+    const kws = [...new Set(rawKws.map((s) => String(s || "").trim()).filter(Boolean))];
+    if (!kws.length) {
+      showToast("请至少输入 1 个需要提取的专题关键词", "warn");
+      return { ok: false, count: 0 };
+    }
+    const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pat = new RegExp(`(${kws.map(escRe).join("|")})`, "gi");
+    const blks = (this.config.blocks = this.config.blocks || []);
+
+    const hits = [];
+    let curSec = "正文";
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "heading" && String(b.text || "").trim()) {
+        curSec = String(b.text).trim();
+        return;
+      }
+      if (!["paragraph", "callout", "quote"].includes(b.type)) return;
+      const txt = String(b.text || "").replace(/\s+/g, " ").trim();
+      if (!txt) return;
+      const ms = [...txt.matchAll(pat)];
+      if (!ms.length) return;
+      const uniqHits = [...new Set(ms.map((m) => m[0]))];
+      hits.push({ section: curSec, matched: uniqHits.join(" / "), excerpt: txt.slice(0, 120) });
+    });
+
+    if (!hits.length) {
+      showToast(`全文未检出包含「${kws.join(" / ")}」的正文要点`, "info");
+      return { ok: false, count: 0 };
+    }
+
+    const title = String(opts.title || `专题要点摘录（${kws.slice(0, 3).join("·")}）`).trim();
+    const hdrs = ["序号", "所属章节", "命中词", "要点原文摘录"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+    hits.forEach((it, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const vals = [String(r), it.section, it.matched, it.excerpt];
+      vals.forEach((v, ci) => {
+        const st = { align: ci === 0 || ci === 2 ? "center" : "left", border: true };
+        if (ci === 2) { st.color = "#1D4ED8"; st.bold = true; }
+        if (zebra) st.bg = zebra;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_kws_h_${ts}`, type: "heading", level: 2, text: title };
+    const tBlk = {
+      id: `b_kws_t_${ts}`,
+      type: "table",
+      title,
+      caption: title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: hits.length + 1,
+      staticGrid: {
+        rows: hits.length + 1,
+        cols: 4,
+        colWidths: { "0": 48, "1": 130, "2": 102, "3": 340 },
+        cells,
+      },
+    };
+
+    const pos = opts.position === "after_selected" ? "after_selected" : "bottom";
+    let insertIdx = blks.length;
+    if (pos === "after_selected" && this.selectedId) {
+      const selIdx = blks.findIndex((b) => b && b.id === this.selectedId);
+      if (selIdx >= 0) insertIdx = selIdx + 1;
+    }
+
+    this._pushUndo?.(`生成「${title}」 (${hits.length} 条)`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已提取 ${hits.length} 条要点并生成「${title}」`, "ok");
+    return { ok: true, count: hits.length, tableId: tBlk.id };
+  }
+
+  /** 打开「按专题关键词提取全文要点摘录汇总表」弹窗 */
+  _openKeywordSummaryModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docKwSummaryModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docKwSummaryModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:440px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>按专题关键词提取要点摘录汇总表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dkwsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>专题词组预设</span>
+            <select id="dkwsPreset" class="input-sm">
+              <option value="风险,隐患,整改,告警,故障" selected>风险隐患与整改闭环（风险/隐患/整改/告警）</option>
+              <option value="突破,成果,创新,提升,优化">核心成果与创新亮点（突破/成果/创新/提升）</option>
+              <option value="成本,节约,降本,预算,投资">成本管控与投资效益（成本/节约/降本/预算）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>提取关键词（逗号分隔）</span>
+            <input id="dkwsKws" class="input-sm" value="风险,隐患,整改,告警,故障" />
+          </label>
+          <div style="display:grid;grid-template-columns:1.2fr 0.8fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>汇总表标题</span>
+              <input id="dkwsTitle" class="input-sm" value="风险隐患与整改要点摘录表" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>插入位置</span>
+              <select id="dkwsPos" class="input-sm">
+                <option value="bottom" selected>文档末尾</option>
+                <option value="after_selected">当前选中块后</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dkwsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dkwsRun">提取并生成汇总表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const pSel = mask.querySelector("#dkwsPreset");
+    const kwsInp = mask.querySelector("#dkwsKws");
+    const titleInp = mask.querySelector("#dkwsTitle");
+    const presetTitles = {
+      "风险,隐患,整改,告警,故障": "风险隐患与整改要点摘录表",
+      "突破,成果,创新,提升,优化": "核心成果与创新亮点摘录表",
+      "成本,节约,降本,预算,投资": "成本管控与效益要点摘录表",
+    };
+    pSel.onchange = () => {
+      kwsInp.value = pSel.value;
+      titleInp.value = presetTitles[pSel.value] || "专题要点摘录汇总表";
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dkwsClose").onclick = close;
+    mask.querySelector("#dkwsCancel").onclick = close;
+    mask.querySelector("#dkwsRun").onclick = () => {
+      const res = this._extractKeywordSummarySection({
+        keywords: kwsInp.value,
+        title: titleInp.value,
+        position: mask.querySelector("#dkwsPos").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴软件与工程交付验收报告规范：一键插入 5 列「系统测试验证与验收报告结论表」（单步撤销）
+   * @param {object} opts { preset?: 'functional'|'perf'|'security' }
+   */
+  _insertTestSummaryTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入测试验收结论表", "warn");
+      return { ok: false };
+    }
+    const preset = ["functional", "perf", "security"].includes(opts.preset) ? opts.preset : "functional";
+    const tplMap = {
+      functional: {
+        title: "系统功能与全量回归测试总结表",
+        hdrs: ["测试模块", "用例总数", "通过数", "通过率", "验收结论"],
+        rows: [
+          ["大屏组态与实时交互", "112", "112", "100.0%", "通过"],
+          ["电子表格公式与导出", "108", "108", "100.0%", "通过"],
+          ["文档排版与三线导出", "96", "96", "100.0%", "通过"],
+          ["权限安全与数据源管理", "32", "32", "100.0%", "通过"],
+        ],
+      },
+      perf: {
+        title: "系统性能压测指标验收结论表",
+        hdrs: ["性能指标", "验收基线", "实测结果", "余量评估", "验收结论"],
+        rows: [
+          ["核心接口 P99 响应时间", "≤ 200 ms", "68 ms", "优于基线 66%", "通过"],
+          ["峰值并发吞吐量 (QPS)", "≥ 500 req/s", "920 req/s", "达基线 1.84×", "通过"],
+          ["万行报表 .xlsx 导出耗时", "≤ 3.0 s", "1.15 s", "优于基线 62%", "通过"],
+          ["7×24h 稳定性内存增长", "无泄漏 (<5%)", "1.2%", "平稳受控", "通过"],
+        ],
+      },
+      security: {
+        title: "系统安全合规与渗透测试验收表",
+        hdrs: ["安全核查项", "合规要求", "检测结果", "剩余风险", "验收结论"],
+        rows: [
+          ["SQL 注入与 XSS 防护", "高危漏洞 0 项", "未检出漏洞", "无", "通过"],
+          ["认证鉴权与越权校验", "严格 RBAC 隔离", "全接口校验生效", "无", "通过"],
+          ["敏感数据脱敏与加密", "传输/存储全加密", "已启用并脱敏", "无", "通过"],
+          ["第三方开源组件扫描", "无高危 CVE 依赖", "1 项低危待排期", "低风险受控", "有条件通过"],
+        ],
+      },
+    };
+    const tpl = tplMap[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+    const resSt = (v) => (v === "通过" ? { bg: "#DCFCE7", color: "#15803D", bold: true } : (v === "有条件通过" ? { bg: "#FEF3C7", color: "#92400E", bold: true } : { bg: "#FEE2E2", color: "#B91C1C", bold: true }));
+
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      row.forEach((v, ci) => {
+        const st = { align: ci === 0 ? "left" : "center", border: true };
+        if (ci === 0) st.bold = true;
+        if (ci === 4) Object.assign(st, resSt(v));
+        else if (zebra) st.bg = zebra;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_ts_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_ts_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: 5,
+        colWidths: { "0": 168, "1": 112, "2": 112, "3": 118, "4": 110 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset };
+  }
+
+  /** 打开「一键插入系统测试验证与验收结论表」弹窗 */
+  _openTestSummaryModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docTestSummaryModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docTestSummaryModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入测试验证与验收报告结论表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dtsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>测试验收模板</span>
+            <select id="dtsPreset" class="input-sm">
+              <option value="functional" selected>系统功能与全量回归测试总结表</option>
+              <option value="perf">系统性能压测指标验收结论表</option>
+              <option value="security">系统安全合规与渗透测试验收表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dtsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dtsRun">插入验收表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dtsClose").onclick = close;
+    mask.querySelector("#dtsCancel").onclick = close;
+    mask.querySelector("#dtsRun").onclick = () => {
+      const res = this._insertTestSummaryTable({ preset: mask.querySelector("#dtsPreset").value });
+      if (res.ok) close();
+    };
   }
 
   /**

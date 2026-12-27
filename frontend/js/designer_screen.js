@@ -5651,6 +5651,8 @@ export class ScreenDesigner {
       { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
       { id: "batch_font_family", label: "选区 / 全大屏字体族一键统一规范 (无衬线/雅黑/等宽)", kbd: "", kw: "字体 字体族 微软雅黑 等宽 统一 font family mono", run: () => this.openBatchFontFamilyModal() },
       { id: "guides_from_sel", label: "由选中组件四边 / 中心一键生成画布构图参考线", kbd: "", kw: "参考线 辅助线 边界 构图 对齐 guides selection edges", run: () => this.openGuidesFromSelModal() },
+      { id: "watermark_cfg", label: "大屏防泄密水印一站式配置 (密级文案/透明度/倾角)", kbd: "", kw: "水印 防泄密 内部 机密 透明度 角度 watermark security", run: () => this.openWatermarkModal() },
+      { id: "reflow_container", label: "容器内子组件一键网格 / 行列自动重排并自适应高度", kbd: "", kw: "容器 重排 子组件 宫格 整理 自适应 reflow container layout", run: () => this.openReflowContainerModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -11644,6 +11646,233 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴政企/工业大屏防泄密规范：一站式配置画布防泄密水印文案 (watermarkText)、透明度与倾斜角度（单步撤销）
+   * @param {object} opts { text?: string, opacity?: number, angle?: number }
+   */
+  configureScreenWatermark(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false };
+    const cfg = this.dashboard.config;
+    cfg.canvas = cfg.canvas || { width: 1280, height: 740, gridSize: 10 };
+    const text = String(opts.text ?? "").trim();
+    const opacity = Math.max(0.03, Math.min(0.4, Number(opts.opacity ?? 0.1)));
+    const angle = Math.max(-60, Math.min(60, Math.round(Number(opts.angle ?? -28))));
+
+    this.snapshot(text ? `配置防泄密水印「${text.slice(0, 14)}」` : "清除大屏防泄密水印");
+    cfg.canvas.watermarkText = text;
+    if (text) {
+      cfg.canvas.watermarkOpacity = opacity;
+      cfg.canvas.watermarkAngle = angle;
+    } else {
+      delete cfg.canvas.watermarkOpacity;
+      delete cfg.canvas.watermarkAngle;
+    }
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(text ? `已启用大屏防泄密水印「${text}」` : "已清除大屏防泄密水印", "ok");
+    return { ok: true, text, opacity, angle };
+  }
+
+  /** 打开「大屏防泄密水印一站式配置」弹窗 */
+  openWatermarkModal() {
+    if (!this.dashboard?.config) return;
+    const c = this.dashboard.config.canvas || {};
+    const curTxt = String(c.watermarkText || "");
+    const curOp = Number(c.watermarkOpacity ?? 0.1);
+    const curAng = Number(c.watermarkAngle ?? -28);
+    const old = document.getElementById("biWatermarkCfgModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biWatermarkCfgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>大屏防泄密水印配置</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bwmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>密级快捷预设</span>
+            <select id="bwmPreset" class="input-sm">
+              <option value="__custom__" selected>自定义文案（见下方输入框）</option>
+              <option value="内部公开 · 严禁外传">内部公开 · 严禁外传</option>
+              <option value="商业秘密 · 仅限授权参阅">商业秘密 · 仅限授权参阅</option>
+              <option value="评审样稿 · 非正式发布数据">评审样稿 · 非正式发布数据</option>
+              <option value="机密受控 · 严禁拍照录屏">机密受控 · 严禁拍照录屏</option>
+              <option value="">清除全部水印</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>水印文案（留空即关闭水印）</span>
+            <input id="bwmText" class="input-sm" value="${esc(curTxt)}" placeholder="如：内部公开 · 严禁外传" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>水印浓度 (透明度)</span>
+              <select id="bwmOpacity" class="input-sm mono">
+                <option value="0.06" ${Math.abs(curOp - 0.06) < 0.02 ? "selected" : ""}>极淡 (6%)</option>
+                <option value="0.1" ${Math.abs(curOp - 0.1) < 0.02 ? "selected" : ""}>标准 (10%)</option>
+                <option value="0.18" ${Math.abs(curOp - 0.18) < 0.04 ? "selected" : ""}>清晰 (18%)</option>
+                <option value="0.28" ${curOp >= 0.24 ? "selected" : ""}>醒目 (28%)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>倾斜角度</span>
+              <select id="bwmAngle" class="input-sm mono">
+                <option value="-20" ${curAng === -20 ? "selected" : ""}>-20°（平缓）</option>
+                <option value="-28" ${curAng === -28 ? "selected" : ""}>-28°（标准）</option>
+                <option value="-45" ${curAng === -45 ? "selected" : ""}>-45°（斜角）</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bwmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bwmRun">应用水印</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const presetSel = mask.querySelector("#bwmPreset");
+    const txtInp = mask.querySelector("#bwmText");
+    presetSel.onchange = () => {
+      if (presetSel.value !== "__custom__") txtInp.value = presetSel.value;
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bwmClose").onclick = close;
+    mask.querySelector("#bwmCancel").onclick = close;
+    mask.querySelector("#bwmRun").onclick = () => {
+      const res = this.configureScreenWatermark({
+        text: txtInp.value,
+        opacity: Number(mask.querySelector("#bwmOpacity").value || 0.1),
+        angle: Number(mask.querySelector("#bwmAngle").value || -28),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt Designer 容器子项重排：对选中容器 (ctrl_group_box / ctrl_tab_container / ctrl_dialog / ctrl_panel) 内的
+   * 全部未锁定直接子组件按「单行 / 单列 / 2 列宫格 / 3 列宫格」均匀重排，并可选自适应容器高度（单步撤销）
+   * @param {object} opts { layout?: 'row'|'col'|'grid2'|'grid3', gap?: number, pad?: number, autoFitHeight?: boolean }
+   */
+  reflowContainerChildren(opts = {}) {
+    if (!this.dashboard) return { ok: false, reflowedCount: 0 };
+    const containerTypes = new Set(["ctrl_group_box", "ctrl_tab_container", "ctrl_dialog", "ctrl_panel"]);
+    const box = (this.widgets || []).find((w) => w.id === this.selectedId && containerTypes.has(w.type));
+    if (!box) {
+      showToast("请先选中 1 个容器组件（分组面板 / 多页签 / 弹窗 / 面板）再重排其子项", "info");
+      return { ok: false, reflowedCount: 0 };
+    }
+    const children = (this.widgets || [])
+      .filter((w) => w && w.parentId === box.id && !w.locked)
+      .sort((a, b) => (Number(a.y || 0) - Number(b.y || 0)) || (Number(a.x || 0) - Number(b.x || 0)));
+    if (!children.length) {
+      showToast("该容器内暂无可重排的未锁定子组件", "info");
+      return { ok: false, reflowedCount: 0 };
+    }
+
+    const layout = ["row", "col", "grid2", "grid3"].includes(opts.layout) ? opts.layout : "grid2";
+    const gap = Math.max(4, Math.min(32, Math.round(Number(opts.gap ?? 10))));
+    const pad = Math.max(6, Math.min(32, Math.round(Number(opts.pad ?? 12))));
+    const autoFitH = opts.autoFitHeight !== false;
+    const headerH = box.type === "ctrl_tab_container" ? 40 : 34;
+    const innerW = Math.max(120, Number(box.w || 360) - pad * 2);
+    const cols = layout === "row" ? children.length : (layout === "col" ? 1 : (layout === "grid3" ? 3 : 2));
+    const cellW = Math.max(48, Math.floor((innerW - gap * Math.max(0, cols - 1)) / cols));
+    const avgH = Math.max(32, Math.round(children.reduce((a, c) => a + Number(c.h || 60), 0) / children.length));
+
+    this.snapshot(`重排容器「${box.title || box.id}」内 ${children.length} 个子组件`);
+    let maxBottom = headerH + pad;
+    children.forEach((c, idx) => {
+      const r = Math.floor(idx / cols);
+      const col = idx % cols;
+      const nx = pad + col * (cellW + gap);
+      const ny = headerH + pad + r * (avgH + gap);
+      c.x = nx;
+      c.y = ny;
+      c.w = col === cols - 1 ? Math.max(cellW, Number(box.w || 360) - pad - nx) : cellW;
+      c.h = avgH;
+      if (ny + avgH > maxBottom) maxBottom = ny + avgH;
+    });
+
+    if (autoFitH) {
+      box.h = Math.max(80, maxBottom + pad);
+    }
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已按「${layout}」重排容器内 ${children.length} 个子组件${autoFitH ? `（容器高度已自适应为 ${box.h}px）` : ""}`, "ok");
+    return { ok: true, containerId: box.id, reflowedCount: children.length, nextHeight: box.h };
+  }
+
+  /** 打开「容器内子组件一键网格/行列自动重排」弹窗 */
+  openReflowContainerModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biReflowContainerModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biReflowContainerModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>容器内子组件自动重排</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="brcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>排布模式</span>
+            <select id="brcLayout" class="input-sm">
+              <option value="row">单行等宽排布 (QHBoxLayout)</option>
+              <option value="col">单列等宽堆叠 (QVBoxLayout)</option>
+              <option value="grid2" selected>2 列等宽宫格 (QGridLayout 2列)</option>
+              <option value="grid3">3 列等宽宫格 (QGridLayout 3列)</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>组件间距</span>
+              <select id="brcGap" class="input-sm mono">
+                <option value="8">8 px</option>
+                <option value="10" selected>10 px</option>
+                <option value="16">16 px</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>容器内边距</span>
+              <select id="brcPad" class="input-sm mono">
+                <option value="8">8 px</option>
+                <option value="12" selected>12 px</option>
+                <option value="16">16 px</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="brcFitH" checked /> 自动收缩 / 扩展容器高度贴合子组件 (Adjust Size)
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="brcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="brcRun">立即重排</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#brcClose").onclick = close;
+    mask.querySelector("#brcCancel").onclick = close;
+    mask.querySelector("#brcRun").onclick = () => {
+      const res = this.reflowContainerChildren({
+        layout: mask.querySelector("#brcLayout").value,
+        gap: Number(mask.querySelector("#brcGap").value || 10),
+        pad: Number(mask.querySelector("#brcPad").value || 12),
+        autoFitHeight: mask.querySelector("#brcFitH").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -13445,11 +13674,15 @@ export class ScreenDesigner {
       return;
     }
     this._renderUserGuides(canvas);
-    const wmTxt = (this.dashboard.config.canvas || {}).watermarkText || "";
+    const cCfg = this.dashboard.config.canvas || {};
+    const wmTxt = cCfg.watermarkText || "";
     if (wmTxt) {
       const wm = document.createElement("div");
       wm.className = "bi-watermark-layer";
-      wm.innerHTML = Array.from({ length: 12 }, () => `<span class="bi-watermark-item">${wmTxt.replace(/</g, "&lt;")}</span>`).join("");
+      if (Number.isFinite(Number(cCfg.watermarkOpacity))) wm.style.opacity = String(cCfg.watermarkOpacity);
+      const ang = Number.isFinite(Number(cCfg.watermarkAngle)) ? Number(cCfg.watermarkAngle) : -28;
+      const itemStyle = `transform:rotate(${ang}deg);`;
+      wm.innerHTML = Array.from({ length: 12 }, () => `<span class="bi-watermark-item" style="${itemStyle}">${wmTxt.replace(/</g, "&lt;")}</span>`).join("");
       canvas.appendChild(wm);
     }
 
