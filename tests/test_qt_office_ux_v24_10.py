@@ -5073,7 +5073,7 @@ assert.equal(ic.cols, 3);
 assert.equal(ic.numberedRows, 2);
 assert.equal(ic.skippedSummary, true);
 const g = doc.config.blocks[1].staticGrid;
-assert.equal(g.colWidths.length, 3);
+assert.equal(Object.keys(g.colWidths).length, 3);
 assert.equal(g.merges[0].c1, 1);
 assert.equal(g.merges[0].c2, 2);
 assert.equal(g.cells["0,0"].display, "序号");
@@ -7550,3 +7550,229 @@ console.log("ROUND36_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "排名" in xml_s and 'w:fill="FEF9C3"' in xml_s
+
+
+def test_audit_fix_round17_36_e2e_closure():
+    """第 17~36 轮全链路深度穿透审查 5 处断层闭环修复回归测试"""
+    import io
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({
+    style: {},
+    dataset: {},
+    className: "",
+    classList: { add() {}, remove() {}, toggle() {} },
+    appendChild() {},
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const docMod = await import(pathToFileURL(process.argv[1]).href);
+const screenMod = await import(pathToFileURL(process.argv[2]).href);
+const rtMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 卡片外观皮肤令牌 DOM 真实生效（设计态 + 运行态 renderScreenWithContainers）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 99,
+  config: {
+    canvas: {
+      width: 1280,
+      height: 720,
+      bgImageUrl: "http://127.0.0.1:8080/old/bg.png",
+      aiReferenceImageUrl: "http://127.0.0.1:8080/old/ref.png",
+    },
+    vars: { mode: "自动" },
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "k1", type: "kpi", title: "指标", x: 20, y: 20, w: 200, h: 100, dataConfig: { url: "http://127.0.0.1:8080/old/img.png" }, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "k1";
+scr.multiSelected = new Set(["k1"]);
+scr.applyCardChromePreset("dark_glass", "selected");
+const k1 = scr.widgets.find((w) => w.id === "k1");
+const fakeEl = { style: {} };
+scr._applyCardChromeToEl(fakeEl, k1);
+assert.equal(fakeEl.style.borderRadius, "10px");
+assert.equal(fakeEl.style.borderWidth, "1px");
+assert.equal(fakeEl.style.borderStyle, "solid");
+assert.ok(fakeEl.style.background.includes("rgba(15,23,42"));
+assert.ok(fakeEl.style.boxShadow.includes("rgba(0,0,0"));
+
+// 运行态 renderScreenWithContainers 同步应用卡片外观令牌
+let mountedNode = null;
+const fakeCanvas = { innerHTML: "", appendChild(n) { mountedNode = n; }, querySelectorAll: () => [] };
+rtMod.renderScreenWithContainers(fakeCanvas, [k1], () => ({
+  style: {},
+  dataset: {},
+  classList: { add() {}, remove() {}, toggle() {} },
+  querySelector: () => null,
+  querySelectorAll: () => [],
+}));
+assert.equal(mountedNode.style.borderRadius, "10px");
+assert.ok(mountedNode.style.background.includes("rgba(15,23,42"));
+
+// 2. Qt generateStatusBar 使用真实组件 ctrl_led 与 shape.style.shapeType/bg/borderColor
+const sb = scr.generateStatusBar();
+assert.equal(sb.ok, true);
+const ledW = scr.widgets.find((w) => sb.createdIds.includes(w.id) && w.type === "ctrl_led");
+const bgW = scr.widgets.find((w) => sb.createdIds.includes(w.id) && w.type === "shape");
+assert.ok(ledW, "状态灯必须使用真实组件类型 ctrl_led");
+assert.equal(bgW.style.shapeType, "rect");
+assert.equal(bgW.style.bg, "#F8FAFC");
+assert.equal(bgW.style.borderColor, "#E2E8F0");
+
+// 3. Qt batchReplaceMediaUrlPrefix 覆盖画布 bgImageUrl、aiReferenceImageUrl 及 w.dataConfig.url
+const ru = scr.batchReplaceMediaUrlPrefix("http://127.0.0.1:8080/old/", "https://prod.local/new/");
+assert.equal(ru.ok, true);
+assert.equal(ru.replacedCount, 3);
+assert.equal(scr.dashboard.config.canvas.bgImageUrl, "https://prod.local/new/bg.png");
+assert.equal(scr.dashboard.config.canvas.aiReferenceImageUrl, "https://prod.local/new/ref.png");
+assert.equal(k1.dataConfig.url, "https://prod.local/new/img.png");
+
+// 4. Word 5 处新表格方法 colWidths 全部严格产出标准字典 {"0": px, ...}
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "审阅段", comments: [{ author: "张工", text: "核对单位" }] },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 3,
+        cols: 2,
+        colWidths: { "0": 160, "1": 200 },
+        cells: {
+          "0,0": { display: "项" }, "0,1": { display: "值" },
+          "1,0": { display: "A" },  "1,1": { display: "100", value: "100" },
+          "2,0": { display: "B" },  "2,1": { display: "300", value: "300" },
+        },
+      },
+    },
+  ],
+};
+doc._insertStaticTableIndexCol("t1");
+doc._addStaticTableShareCol("t1", 2);
+doc._addStaticTableRankCol("t1", 2);
+const cw1 = doc.config.blocks[1].staticGrid.colWidths;
+assert.equal(Array.isArray(cw1), false);
+assert.equal(typeof cw1, "object");
+assert.equal(Object.keys(cw1).length, 5);
+
+const cmtRes = doc._insertCommentsSummaryTable();
+const cmtTbl = doc.config.blocks.find((b) => b.id === cmtRes.blockId);
+assert.equal(Array.isArray(cmtTbl.staticGrid.colWidths), false);
+assert.equal(cmtTbl.staticGrid.colWidths["0"], 48);
+
+const vhRes = doc._insertVersionHistoryTable();
+const vhTbl = doc.config.blocks.find((b) => b.id === vhRes.tableId);
+assert.equal(Array.isArray(vhTbl.staticGrid.colWidths), false);
+assert.equal(vhTbl.staticGrid.colWidths["0"], 68);
+
+console.log("AUDIT_CLOSURE_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "screen_runtime.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Audit closure node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "AUDIT_CLOSURE_NODE_PASS" in res.stdout
+
+    # 5. Word 含公式静态表兼容 list/dict colWidths 保留不丢 + autoCaption 在 .docx 与 .html 真导出输出「表 1 · 」「表 2 · 」
+    doc_cfg = {
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {
+                "id": "t1",
+                "type": "table",
+                "title": "机组出力明细",
+                "autoCaption": True,
+                "staticGrid": {
+                    "rows": 3,
+                    "cols": 2,
+                    "colWidths": [80, 260],  # 兼容旧数组形态，且含公式走 document_engine render_report 分支
+                    "cells": {
+                        "0,0": {"display": "机组"}, "0,1": {"display": "出力"},
+                        "1,0": {"display": "1#"},   "1,1": {"display": "120"},
+                        "2,0": {"display": "合计"}, "2,1": {"display": "=SUM(ABOVE)", "formula": "=SUM(ABOVE)"},
+                    },
+                },
+            },
+            {
+                "id": "t2",
+                "type": "table",
+                "title": "损耗汇总",
+                "autoCaption": True,
+                "staticGrid": {
+                    "rows": 2,
+                    "cols": 2,
+                    "colWidths": {"0": 100, "1": 240},
+                    "cells": {
+                        "0,0": {"display": "类别"}, "0,1": {"display": "数值"},
+                        "1,0": {"display": "线损"}, "1,1": {"display": "15"},
+                    },
+                },
+            },
+        ],
+    }
+    rendered = render_document(doc_cfg, {})
+    assert rendered["blocks"][0]["reportGrid"]["colWidths"].get("0") == 80.0
+    assert rendered["blocks"][0]["reportGrid"]["colWidths"].get("1") == 260.0
+    assert float(rendered["blocks"][0]["reportGrid"]["cells"]["2,1"]["display"]) == 120.0
+
+    docx_bytes = export_document_to_docx("audit_closure_doc", rendered)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 机组出力明细" in xml_s
+    assert "表 2 · 损耗汇总" in xml_s
+
+    html_s = export_document_to_html(rendered, title="audit_closure_doc").decode("utf-8")
+    assert "表 1 · 机组出力明细" in html_s
+    assert "表 2 · 损耗汇总" in html_s

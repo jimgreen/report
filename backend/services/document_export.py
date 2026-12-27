@@ -2267,6 +2267,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
     ol_counter = 0
     ml_counters = [0, 0, 0]
     fig_counter = 0
+    tbl_counter = 0
     for blk in rendered.get("blocks") or []:
         btype = blk.get("type", "paragraph")
         if btype == "paragraph" and blk.get("listType") == "ol":
@@ -2418,8 +2419,17 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 body_el.append(_ooxml_table_element(cols, [vals]))
                 _add_p("", space_before=0, space_after=60)
         elif btype == "table":
-            if blk.get("title"):
-                _add_p(blk["title"], bold=True, sz=22, color="0F172A", space_before=120, space_after=60)
+            tbl_counter += 1
+            raw_t_title = str(blk.get("title") or "").strip()
+            if blk.get("autoCaption"):
+                if raw_t_title and re.match(r"^\s*表\s*\d+", raw_t_title):
+                    eff_t_title = raw_t_title
+                else:
+                    eff_t_title = f"表 {tbl_counter} · {raw_t_title}" if raw_t_title else f"表 {tbl_counter}"
+            else:
+                eff_t_title = raw_t_title
+            if eff_t_title:
+                _add_p(eff_t_title, bold=True, sz=22, color="0F172A", space_before=120, space_after=60)
             if blk.get("reportGrid") and blk["reportGrid"].get("cells"):
                 body_el.append(_ooxml_report_grid_table(blk["reportGrid"]))
             else:
@@ -3016,6 +3026,7 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
     html_ol_counter = 0
     html_ml_counters = [0, 0, 0]
     html_fig_counter = 0
+    html_tbl_counter = 0
     for blk in rendered.get("blocks") or []:
         bt = blk.get("type", "paragraph")
         if bt == "paragraph" and blk.get("listType") == "ol":
@@ -3092,7 +3103,13 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
             )
             blocks_html.append(f'<table style="width:100%;border-collapse:collapse;margin:12px 0"><tr>{tds}</tr></table>')
         elif bt == "table":
-            t_title = f'<div style="font-weight:600;margin:8px 0 6px;color:#0F172A">{html.escape(blk.get("title", ""))}</div>' if blk.get("title") else ""
+            html_tbl_counter += 1
+            raw_ht = str(blk.get("title") or "").strip()
+            if blk.get("autoCaption"):
+                eff_ht = raw_ht if (raw_ht and re.match(r"^\s*表\s*\d+", raw_ht)) else (f"表 {html_tbl_counter} · {raw_ht}" if raw_ht else f"表 {html_tbl_counter}")
+            else:
+                eff_ht = raw_ht
+            t_title = f'<div style="font-weight:600;margin:8px 0 6px;color:#0F172A">{html.escape(eff_ht)}</div>' if eff_ht else ""
             if blk.get("reportGrid") and blk["reportGrid"].get("cells"):
                 g = blk["reportGrid"]
                 g_rows, g_cols = int(g.get("rows") or 0), int(g.get("cols") or 0)
@@ -3719,6 +3736,7 @@ def export_document_to_pdf(
     pdf_ol_counter = 0
     pdf_ml_counters = [0, 0, 0]
     pdf_fig_counter = 0
+    pdf_tbl_counter = 0
     pdf_images: list[tuple[str, int, int, bytes]] = []
     for blk in rendered.get("blocks") or []:
         bt = blk.get("type", "paragraph")
@@ -3983,6 +4001,12 @@ def export_document_to_pdf(
                     _draw_text(kx + 8, y - 32, str(it.get("value", ""))[:16], size=12, rgb=(0.11, 0.31, 0.85))
                 y -= 50
         elif bt == "table":
+            pdf_tbl_counter += 1
+            raw_pt = str(blk.get("title") or "").strip()
+            if blk.get("autoCaption"):
+                eff_pt = raw_pt if (raw_pt and re.match(r"^\s*表\s*\d+", raw_pt)) else (f"表 {pdf_tbl_counter} · {raw_pt}" if raw_pt else f"表 {pdf_tbl_counter}")
+            else:
+                eff_pt = raw_pt
             if blk.get("reportGrid") and blk["reportGrid"].get("cells"):
                 g = blk["reportGrid"]
                 g_rows = max(1, int(g.get("rows") or 1))
@@ -3993,9 +4017,9 @@ def export_document_to_pdf(
                 s_opts_pdf = g.get("styleOpts") if isinstance(g.get("styleOpts"), dict) else {}
                 raw_rh_pdf = g.get("rowHeights") if isinstance(g.get("rowHeights"), dict) else {}
                 raw_cw_pdf = g.get("colWidths")
-                if blk.get("title"):
+                if eff_pt:
                     _ensure_space(20)
-                    _draw_text(margin, y - 12, blk["title"], size=11, rgb=(0.06, 0.16, 0.26))
+                    _draw_text(margin, y - 12, eff_pt, size=11, rgb=(0.06, 0.16, 0.26))
                     y -= 18
                 tw_px_pdf = int(g.get("tableWidthPx") or blk.get("w") or 0)
                 eff_tbl_w = min(content_w, max(120.0, tw_px_pdf * 0.75)) if tw_px_pdf > 0 else content_w

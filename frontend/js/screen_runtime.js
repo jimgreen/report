@@ -2185,6 +2185,18 @@ export function renderScreenWithContainers(canvasEl, widgets, createWidgetNodeFn
     }
 
     const node = createWidgetNodeFn(w);
+    if (node && node.style && w && w.style) {
+      const st = w.style;
+      if (st.cardBg !== undefined && st.cardBg !== "") node.style.background = String(st.cardBg);
+      if (st.borderRadius !== undefined && st.borderRadius !== "") node.style.borderRadius = `${Math.max(0, Number(st.borderRadius) || 0)}px`;
+      if (st.borderWidth !== undefined && st.borderWidth !== "") {
+        const bw = Math.max(0, Number(st.borderWidth) || 0);
+        node.style.borderWidth = `${bw}px`;
+        node.style.borderStyle = bw > 0 ? "solid" : "none";
+      }
+      if (st.borderColor !== undefined && st.borderColor !== "") node.style.borderColor = String(st.borderColor);
+      if (st.boxShadow !== undefined && st.boxShadow !== "") node.style.boxShadow = String(st.boxShadow);
+    }
     if (forcedTab !== null) node.dataset.parentTab = forcedTab;
     hostEl.appendChild(node);
 

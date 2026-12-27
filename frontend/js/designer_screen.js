@@ -6578,8 +6578,8 @@ export class ScreenDesigner {
         ["pie", "饼图 / 环图 (pie)"], ["radar", "雷达图 (radar)"], ["scatter", "散点图 (scatter)"], ["gauge", "仪表盘 (gauge)"],
       ]},
       { label: "指标与交互控件类", items: [
-        ["kpi", "KPI 指标卡 (kpi)"], ["text", "文本标题 (text)"], ["status_light", "状态指示灯 (status_light)"],
-        ["ctrl_button", "操作按钮 (ctrl_button)"], ["table", "数据表格 (table)"], ["progress", "进度条 (progress)"],
+        ["kpi", "KPI 指标卡 (kpi)"], ["text", "文本标题 (text)"], ["ctrl_led", "状态信号灯 (ctrl_led)"],
+        ["ctrl_button", "操作按钮 (ctrl_button)"], ["ctrl_status_bar", "底部状态栏 (ctrl_status_bar)"], ["table", "数据表格 (table)"], ["progress", "进度条 (progress)"],
       ]},
     ];
     const optsHtml = groups.map((g) =>
@@ -7429,7 +7429,7 @@ export class ScreenDesigner {
       showToast("请输入有效的原 URL 前缀与目标新前缀", "info");
       return { ok: false, replacedCount: 0 };
     }
-    const urlKeys = ["url", "src", "imageUrl", "bgImage", "streamUrl", "posterUrl", "iconUrl"];
+    const urlKeys = ["url", "src", "imageUrl", "bgImage", "bgImageUrl", "aiReferenceImageUrl", "streamUrl", "posterUrl", "iconUrl"];
     const ops = [];
     const inspectObj = (obj) => {
       if (!obj || typeof obj !== "object") return;
@@ -7448,6 +7448,7 @@ export class ScreenDesigner {
       (pg?.widgets || []).forEach((w) => {
         inspectObj(w);
         inspectObj(w?.style);
+        inspectObj(w?.dataConfig);
       });
     });
 
@@ -7507,10 +7508,10 @@ export class ScreenDesigner {
    */
   applyCardChromePreset(presetKey = "clean_border", scope = "selected") {
     const presets = {
-      clean_border: { label: "极简细边卡片", patch: { borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", boxShadow: "none", cardBg: "#FFFFFF" } },
-      soft_shadow: { label: "悬浮柔和投影", patch: { borderRadius: 12, borderWidth: 1, borderColor: "#F1F5F9", boxShadow: "0 4px 16px rgba(15,23,42,0.08)", cardBg: "#FFFFFF" } },
-      dark_glass: { label: "暗色玻璃拟态", patch: { borderRadius: 10, borderWidth: 1, borderColor: "rgba(148,163,184,0.28)", boxShadow: "0 8px 24px rgba(0,0,0,0.32)", cardBg: "rgba(15,23,42,0.72)" } },
-      borderless: { label: "无边框透明融合", patch: { borderRadius: 0, borderWidth: 0, borderColor: "transparent", boxShadow: "none", cardBg: "transparent" } },
+      clean_border: { label: "极简细边卡片", patch: { borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", boxShadow: "none", cardBg: "#FFFFFF", transparent: false } },
+      soft_shadow: { label: "悬浮柔和投影", patch: { borderRadius: 12, borderWidth: 1, borderColor: "#F1F5F9", boxShadow: "0 4px 16px rgba(15,23,42,0.08)", cardBg: "#FFFFFF", transparent: false } },
+      dark_glass: { label: "暗色玻璃拟态", patch: { borderRadius: 10, borderWidth: 1, borderColor: "rgba(148,163,184,0.28)", boxShadow: "0 8px 24px rgba(0,0,0,0.32)", cardBg: "rgba(15,23,42,0.72)", transparent: false } },
+      borderless: { label: "无边框透明融合", patch: { borderRadius: 0, borderWidth: 0, borderColor: "transparent", boxShadow: "none", cardBg: "transparent", transparent: true } },
     };
     const preset = presets[presetKey] || presets.clean_border;
     let targets = [];
@@ -7622,20 +7623,20 @@ export class ScreenDesigner {
         w: cw,
         h: barH,
         zIndex: ++maxZ,
-        style: { shape: "rect", fill: "#F8FAFC", stroke: "#E2E8F0", strokeWidth: 1, borderRadius: 0 },
+        style: { shapeType: "rect", bg: "#F8FAFC", borderColor: "#E2E8F0", borderWidth: 1, borderRadius: 0, transparent: true },
       },
       {
         id: ledId,
-        type: "status_light",
+        type: "ctrl_led",
         title: "系统运行正常",
         objectName: `statusBarLed_${ts.slice(-4)}`,
         groupId: grpId,
         x: 12,
         y: barY + 4,
-        w: 136,
+        w: 152,
         h: barH - 8,
         zIndex: ++maxZ,
-        style: { status: "ok", label: "系统运行正常", fontSize: 12 },
+        style: { status: "ok", label: "系统运行", fontSize: 12, transparent: true },
       },
       {
         id: txtId,
@@ -9572,6 +9573,7 @@ export class ScreenDesigner {
     el.style.width = `${Math.round(Number(w.w || 320))}px`;
     el.style.height = `${Math.round(Number(w.h || 200))}px`;
     el.style.zIndex = String(Number(w.zIndex || 1));
+    this._applyCardChromeToEl(el, w);
     const effDsMap = this._getEffectiveDatasetsMap();
     const renderW = w.type === "image" ? { ...w, style: { ...(w.style || {}), fit: (w.style || {}).fit || "contain" } } : w;
     const widgetForRender = this.mockPreviewMode && !renderW.dataConfig?.datasetCode
@@ -9587,6 +9589,21 @@ export class ScreenDesigner {
       });
     });
     this._renderMinimap();
+  }
+
+  /** 将组件 style 中的卡片外观皮肤令牌 (cardBg/borderRadius/borderWidth/borderColor/boxShadow) 实时应用到外层 DOM 节点 */
+  _applyCardChromeToEl(el, w) {
+    if (!el || !el.style || !w) return;
+    const st = w.style || {};
+    if (st.cardBg !== undefined && st.cardBg !== "") el.style.background = String(st.cardBg);
+    if (st.borderRadius !== undefined && st.borderRadius !== "") el.style.borderRadius = `${Math.max(0, Number(st.borderRadius) || 0)}px`;
+    if (st.borderWidth !== undefined && st.borderWidth !== "") {
+      const bw = Math.max(0, Number(st.borderWidth) || 0);
+      el.style.borderWidth = `${bw}px`;
+      el.style.borderStyle = bw > 0 ? "solid" : "none";
+    }
+    if (st.borderColor !== undefined && st.borderColor !== "") el.style.borderColor = String(st.borderColor);
+    if (st.boxShadow !== undefined && st.boxShadow !== "") el.style.boxShadow = String(st.boxShadow);
   }
 
   /** 轻量选区同步：仅原地切换选中边框、更新 GroupBox/图层激活态与属性检查器，零画布重建 */
@@ -9793,6 +9810,7 @@ export class ScreenDesigner {
           el.style.width = `${w.w}px`;
           el.style.height = `${w.h}px`;
           el.style.zIndex = String(w.zIndex || 1);
+          this._applyCardChromeToEl(el, w);
           const body = document.createElement("div");
           body.className = "bi-widget-body";
           el.appendChild(body);
@@ -9882,6 +9900,7 @@ export class ScreenDesigner {
         el.style.width = `${w.w}px`;
         el.style.height = `${w.h}px`;
         el.style.zIndex = String(w.zIndex || 1);
+        this._applyCardChromeToEl(el, w);
         const curLayout = (this.dashboard.config.canvas || {}).layoutMode;
         if (!w.parentId) {
           if (curLayout === "grid24") {

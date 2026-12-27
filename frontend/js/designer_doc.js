@@ -19884,14 +19884,18 @@ export class DocDesigner {
         c2: Number(m.c2 || 0) + 1,
       }));
     }
-    // 3. 按比例调整 colWidths（保持整表总宽稳定，不撑爆版心）
-    const oldWidths = Array.isArray(g.colWidths) && g.colWidths.length === cols
-      ? g.colWidths.map((w) => Math.max(36, Number(w || 100)))
-      : Array.from({ length: cols }, () => 120);
+    // 3. 按比例调整 colWidths（统一标准字典协议 {"0": px, ...}，兼容读取旧数组，防止撑爆版心）
+    const oldWidths = Array.from({ length: cols }, (_, ci) => {
+      const raw = Array.isArray(g.colWidths) ? g.colWidths[ci] : g.colWidths?.[String(ci)];
+      return Math.max(36, Number(raw || 120));
+    });
     const totalW = oldWidths.reduce((a, b) => a + b, 0);
     const idxW = Math.max(42, Math.min(60, Math.round(totalW * 0.1)));
     const scale = totalW > idxW + cols * 28 ? (totalW - idxW) / totalW : 1;
-    g.colWidths = [idxW, ...oldWidths.map((w) => Math.max(32, Math.round(w * scale)))];
+    const nextWidthsArr = [idxW, ...oldWidths.map((w) => Math.max(32, Math.round(w * scale)))];
+    const nextWidthsMap = {};
+    nextWidthsArr.forEach((px, ci) => { nextWidthsMap[String(ci)] = px; });
+    g.colWidths = nextWidthsMap;
     g.cols = cols + 1;
 
     // 4. 填充第 0 列（首行表头 + 数据递增序号 + 表尾合计行跳过）
@@ -20540,7 +20544,7 @@ export class DocDesigner {
       staticGrid: {
         rows: rowsData.length + 1,
         cols: 5,
-        colWidths: [48, 160, 76, 236, 76],
+        colWidths: { "0": 48, "1": 160, "2": 76, "3": 236, "4": 76 },
         cells,
       },
     };
@@ -20609,15 +20613,18 @@ export class DocDesigner {
         c2: Number(m.c2 || 0) >= insertAt ? Number(m.c2) + 1 : Number(m.c2 || 0),
       }));
     }
-    const oldWidths = Array.isArray(g.colWidths) && g.colWidths.length === cols
-      ? g.colWidths.map((w) => Math.max(36, Number(w || 100)))
-      : Array.from({ length: cols }, () => 120);
+    const oldWidths = Array.from({ length: cols }, (_, ci) => {
+      const raw = Array.isArray(g.colWidths) ? g.colWidths[ci] : g.colWidths?.[String(ci)];
+      return Math.max(36, Number(raw || 120));
+    });
     const totalW = oldWidths.reduce((a, b) => a + b, 0);
     const shareW = Math.max(58, Math.min(78, Math.round(totalW * 0.14)));
     const scale = totalW > shareW + cols * 28 ? (totalW - shareW) / totalW : 1;
     const scaled = oldWidths.map((w) => Math.max(32, Math.round(w * scale)));
     scaled.splice(insertAt, 0, shareW);
-    g.colWidths = scaled;
+    const nextWidthsMap = {};
+    scaled.forEach((px, ci) => { nextWidthsMap[String(ci)] = px; });
+    g.colWidths = nextWidthsMap;
     g.cols = cols + 1;
 
     const hdrStyle = nextCells[`0,${cIdx}`]?.style || { border: true };
@@ -20701,7 +20708,7 @@ export class DocDesigner {
       staticGrid: {
         rows: 3,
         cols: 5,
-        colWidths: [68, 96, 82, 240, 82],
+        colWidths: { "0": 68, "1": 96, "2": 82, "3": 240, "4": 82 },
         cells,
       },
     };
@@ -21495,15 +21502,18 @@ export class DocDesigner {
         c2: Number(m.c2 || 0) >= insertAt ? Number(m.c2) + 1 : Number(m.c2 || 0),
       }));
     }
-    const oldWidths = Array.isArray(g.colWidths) && g.colWidths.length === cols
-      ? g.colWidths.map((w) => Math.max(36, Number(w || 100)))
-      : Array.from({ length: cols }, () => 120);
+    const oldWidths = Array.from({ length: cols }, (_, ci) => {
+      const raw = Array.isArray(g.colWidths) ? g.colWidths[ci] : g.colWidths?.[String(ci)];
+      return Math.max(36, Number(raw || 120));
+    });
     const totalW = oldWidths.reduce((a, b) => a + b, 0);
     const rankW = Math.max(48, Math.min(64, Math.round(totalW * 0.12)));
     const scale = totalW > rankW + cols * 28 ? (totalW - rankW) / totalW : 1;
     const scaled = oldWidths.map((w) => Math.max(32, Math.round(w * scale)));
     scaled.splice(insertAt, 0, rankW);
-    g.colWidths = scaled;
+    const nextWidthsMap = {};
+    scaled.forEach((px, ci) => { nextWidthsMap[String(ci)] = px; });
+    g.colWidths = nextWidthsMap;
     g.cols = cols + 1;
 
     const hdrSt = nextCells[`0,${cIdx}`]?.style || { border: true };

@@ -261,13 +261,19 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 for m in (static_grid.get("merges") or [])
                 if isinstance(m, dict)
             ]
+            raw_cw_src = static_grid.get("colWidths")
+            norm_col_widths = (
+                dict(raw_cw_src)
+                if isinstance(raw_cw_src, dict)
+                else ({str(ci): float(wv) for ci, wv in enumerate(raw_cw_src) if wv} if isinstance(raw_cw_src, list) else {})
+            )
             tmp_sheet: dict[str, Any] = {
                 "name": cfg.get("title") or "Sheet1",
                 "rows": max(1, min(int(static_grid.get("rows") or 1), 200)),
                 "cols": max(1, min(int(static_grid.get("cols") or 1), 40)),
                 "cells": rpt_cells,
                 "merges": norm_merges,
-                "colWidths": static_grid.get("colWidths") if isinstance(static_grid.get("colWidths"), dict) else {},
+                "colWidths": norm_col_widths,
                 "rowHeights": static_grid.get("rowHeights") if isinstance(static_grid.get("rowHeights"), dict) else {},
                 "conditionalFormats": list(static_grid.get("conditionalFormats") or static_grid.get("condFormats") or []),
                 "condFormats": list(static_grid.get("condFormats") or static_grid.get("conditionalFormats") or []),
@@ -302,6 +308,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
             body_r = grid_matrix[1:] if len(grid_matrix) > 1 else []
             return {
                 "title": resolve_doc_text(cfg.get("title", ""), ds_cache),
+                "autoCaption": bool(cfg.get("autoCaption", False)),
                 "datasetCode": "",
                 "isStatic": True,
                 "isDynamicSheet": True,
@@ -348,6 +355,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
         body_r = grid_matrix[1:] if len(grid_matrix) > 1 else []
         return {
             "title": resolve_doc_text(cfg.get("title", ""), ds_cache),
+            "autoCaption": bool(cfg.get("autoCaption", False)),
             "datasetCode": "",
             "isStatic": True,
             "columns": cols_h,
@@ -388,6 +396,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
                 rows_s.append([resolve_doc_text(str(row.get(k, "")), ds_cache) for k in col_keys])
         return {
             "title": resolve_doc_text(cfg.get("title", ""), ds_cache),
+            "autoCaption": bool(cfg.get("autoCaption", False)),
             "datasetCode": "",
             "isStatic": True,
             "columns": cols_s,
@@ -421,6 +430,7 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
         rows.append(row_vals)
     return {
         "title": cfg.get("title", ""),
+        "autoCaption": bool(cfg.get("autoCaption", False)),
         "datasetCode": ds_code,
         "columns": col_labels_dyn,
         "rows": rows,
