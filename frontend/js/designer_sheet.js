@@ -11257,6 +11257,10 @@ export class SheetDesigner {
           this._addGrowthRateColumn();
         } else if (cmd === "maskSensitive") {
           this._openMaskDataModal();
+        } else if (cmd === "colorScale") {
+          this._openColorScaleModal();
+        } else if (cmd === "formulaAuditSheet") {
+          this._buildFormulaAuditSheet();
         }
       }
     });
@@ -14890,6 +14894,207 @@ export class SheetDesigner {
       });
       close();
     };
+  }
+
+  /**
+   * 借鉴 Excel 条件格式「色阶热力图」：按选区数值大小线性插值三色阶连续背景色，并自动匹配高对比度文字色（导出 .xlsx 同步保留，单步撤销）
+   * @param {"ryg"|"bwr"|"blues"} palette
+   */
+  _applyColorScaleHeatmap(palette = "ryg") {
+    if (!this.sheet) return null;
+    const palKey = ["ryg", "bwr", "blues"].includes(palette) ? palette : "ryg";
+    const { r1, c1, r2, c2 } = this.normSel;
+    const samples = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        const n = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+        if (Number.isFinite(n)) samples.push({ r, c, val: n });
+      }
+    }
+    if (samples.length < 2) {
+      showToast("选区至少需要 2 个有效数值才能生成色阶热力图", "info");
+      return { ok: false, coloredCount: 0, palette: palKey };
+    }
+    const min = Math.min(...samples.map((s) => s.val));
+    const max = Math.max(...samples.map((s) => s.val));
+    const span = max - min;
+
+    const stopsMap = {
+      ryg: [[254, 202, 202], [254, 240, 138], [187, 247, 208]], // 红-黄-绿
+      bwr: [[191, 219, 254], [255, 255, 255], [254, 202, 202]], // 蓝-白-红
+      blues: [[239, 246, 255], [96, 165, 250], [29, 78, 216]],  // 浅蓝-深蓝
+    };
+    const [cLow, cMid, cHigh] = stopsMap[palKey];
+    const lerpRgb = (a, b, t) => [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
+    const rgbToHex = ([r, g, b]) => `#${[r, g, b].map((x) => x.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+
+    this.snapshot(`套用热力三色阶 (${samples.length} 格)`);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    samples.forEach(({ r, c, val }) => {
+      const ratio = span === 0 ? 0.5 : (val - min) / span;
+      const rgb = ratio <= 0.5
+        ? lerpRgb(cLow, cMid, ratio * 2)
+        : lerpRgb(cMid, cHigh, (ratio - 0.5) * 2);
+      const lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+      const k = `${r},${c}`;
+      const prev = cells[k] || { value: val };
+      cells[k] = {
+        ...prev,
+        style: { ...(prev.style || {}), bg: rgbToHex(rgb), color: lum < 0.52 ? "#FFFFFF" : "#0F172A" },
+      };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已为 ${samples.length} 个数值单元格套用色阶热力图`, "ok");
+    return { ok: true, coloredCount: samples.length, min, max, palette: palKey };
+  }
+
+  /** 打开 Excel 风格「热力三色阶」选择弹窗 */
+  _openColorScaleModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetColorScaleModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetColorScaleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选区热力三色阶</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">色阶配色</label>
+            <select class="ctrl-select" id="scsPal" style="flex:1;">
+              <option value="ryg">红 → 黄 → 绿（值越大越绿）</option>
+              <option value="bwr">蓝 → 白 → 红（冷暖分布）</option>
+              <option value="blues">浅蓝 → 深蓝（单色梯度）</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scsRun">立即着色</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scsClose").onclick = close;
+    mask.querySelector("#scsCancel").onclick = close;
+    mask.querySelector("#scsRun").onclick = () => {
+      this._applyColorScaleHeatmap(mask.querySelector("#scsPal").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel Inquire 工作簿审计：扫描全工作簿全部公式与动态绑定，一键生成「公式审计清单」新表（单步可撤销）
+   */
+  _buildFormulaAuditSheet() {
+    const sheets = this.report?.config?.sheets;
+    if (!Array.isArray(sheets) || !sheets.length) return null;
+    const rows = [];
+    let formulaCount = 0;
+    let bindingCount = 0;
+
+    sheets.forEach((sh, sIdx) => {
+      const sName = sh.name || `Sheet${sIdx + 1}`;
+      if (sName.startsWith("公式审计清单")) return;
+      const entries = Object.entries(sh.cells || {})
+        .map(([k, cell]) => {
+          const [r, c] = k.split(",").map(Number);
+          return { r, c, cell };
+        })
+        .filter((x) => Number.isFinite(x.r) && Number.isFinite(x.c))
+        .sort((a, b) => a.r - b.r || a.c - b.c);
+
+      entries.forEach(({ r, c, cell }) => {
+        const raw = cell?.value;
+        if (typeof raw !== "string") return;
+        const s = raw.trim();
+        const isFormula = s.startsWith("=");
+        const isBinding = s.includes("#{");
+        if (!isFormula && !isBinding) return;
+        if (isFormula) formulaCount++;
+        else bindingCount++;
+        let evalVal = "—";
+        if (isFormula) {
+          const ev = this._evalDesignStaticFormula(s, 0, sh, new Map());
+          if (ev !== null && ev !== undefined) evalVal = String(ev);
+        }
+        const tags = [];
+        if (isFormula && s.includes("!")) tags.push("跨表");
+        if (isFormula && s.includes("$")) tags.push("绝对引用");
+        if (isBinding) tags.push("动态数据源");
+        rows.push({
+          sheetName: sName,
+          addr: `${colToLetters(c)}${r + 1}`,
+          kind: isFormula ? "公式" : "动态绑定",
+          raw: s,
+          evalVal,
+          tag: tags.join(" / ") || "普通",
+        });
+      });
+    });
+
+    if (!rows.length) {
+      showToast("当前工作簿暂无公式或动态绑定表达式", "info");
+      return { ok: false, formulaCount: 0, bindingCount: 0, total: 0 };
+    }
+
+    this.snapshot(`生成全工作簿公式审计清单 (${rows.length} 项)`);
+    let name = "公式审计清单";
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `公式审计清单${seq++}`;
+
+    const hdrSt = { bold: true, bg: "#EFF6FF", border: true, align: "center" };
+    const outCells = {
+      "0,0": { value: "工作表", style: hdrSt },
+      "0,1": { value: "坐标", style: hdrSt },
+      "0,2": { value: "类型", style: hdrSt },
+      "0,3": { value: "表达式原文", style: { ...hdrSt, align: "left" } },
+      "0,4": { value: "当前静态求值", style: hdrSt },
+      "0,5": { value: "引用特征", style: hdrSt },
+    };
+    rows.forEach((it, idx) => {
+      const r = idx + 1;
+      outCells[`${r},0`] = { value: it.sheetName, style: { border: true, align: "left" } };
+      outCells[`${r},1`] = { value: it.addr, style: { border: true, align: "center", bold: true } };
+      outCells[`${r},2`] = { value: it.kind, style: { border: true, align: "center" } };
+      // 前置单引号或纯文本展示避免审计清单里的公式被二次求值
+      outCells[`${r},3`] = { value: it.raw.startsWith("=") ? `'${it.raw}` : it.raw, style: { border: true, align: "left" } };
+      outCells[`${r},4`] = { value: it.evalVal, style: { border: true, align: "right" } };
+      outCells[`${r},5`] = { value: it.tag, style: { border: true, align: "center" } };
+    });
+
+    sheets.push({
+      name,
+      rows: Math.max(8, rows.length + 3),
+      cols: 6,
+      colWidths: { 0: 110, 1: 72, 2: 84, 3: 260, 4: 110, 5: 120 },
+      rowHeights: {},
+      merges: [],
+      cells: outCells,
+      charts: [],
+      conditionalFormats: [],
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: rows.length, c2: 5 };
+    this.renderAll?.();
+    showToast(`已生成「${name}」（公式 ${formulaCount} 条 / 绑定 ${bindingCount} 条）`, "ok");
+    return { ok: true, sheetName: name, formulaCount, bindingCount, total: rows.length };
   }
 
   /**

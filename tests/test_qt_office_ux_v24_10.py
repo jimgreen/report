@@ -3815,3 +3815,231 @@ console.log("ROUND20_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "SCADA" in xml_s and "缩略语" in xml_s
+
+
+def test_round21_qt_fillw_spec_sheet_heatmap_audit_and_doc_vmerge_readability_e2e():
+    """第 21 轮全栈真运行态与真导出测试：Qt 铺满画布宽与 Markdown 工程说明、Excel 热力三色阶真 .xlsx 反读与公式审计清单、Word 相邻相同格合并真 .docx vMerge 与阅读统计"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'data-bi-mact="fill_canvas_w"' in html and 'id="btnBiExportSpec"' in html
+    assert 'data-rrib-cmd="colorScale"' in html and 'data-rrib-cmd="formulaAuditSheet"' in html
+    assert 'data-rib-cmd="docReadability"' in html
+    assert 'Ctrl + 方向键' in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 多选等宽平分铺满画布宽 + 自动生成工程交付 Markdown 说明书
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 21,
+  name: "主网调度大屏",
+  config: {
+    canvas: { width: 1000, height: 600 },
+    vars: { cur_mw: 260 },
+    interactions: [
+      { id: "ix1", sourceId: "k1", signal: "click", slot: "set_var", targetId: "", params: { varName: "cur_mw", value: 300 } },
+    ],
+    pages: [{
+      name: "总控页",
+      widgets: [
+        { id: "k2", type: "kpi", title: "卡2", objectName: "kpi2", x: 300, y: 60, w: 150, h: 90, style: {} },
+        { id: "k1", type: "kpi", title: "卡1", objectName: "kpi1", x: 40, y: 40, w: 120, h: 90, style: { bindVar: "cur_mw" } },
+        { id: "k3", type: "kpi", title: "卡3", objectName: "kpi3", x: 600, y: 50, w: 180, h: 90, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["k1", "k2", "k3"]);
+const sw = scr.stretchSelectionToCanvasWidth({ margin: 20, gap: 10 });
+assert.equal(sw.ok, true);
+assert.equal(sw.count, 3);
+// usable = 1000 - 40 - 20 = 940 -> eachW = 313, rem = 1 -> 313, 313, 314
+const k1 = scr.widgets.find((x) => x.id === "k1");
+const k2 = scr.widgets.find((x) => x.id === "k2");
+const k3 = scr.widgets.find((x) => x.id === "k3");
+assert.equal(k1.x, 20); assert.equal(k1.w, 313); assert.equal(k1.y, 40);
+assert.equal(k2.x, 343); assert.equal(k2.w, 313); assert.equal(k2.y, 40);
+assert.equal(k3.x, 666); assert.equal(k3.w, 314); assert.equal(k3.x + k3.w, 980);
+
+const mdSpec = scr.buildScreenSpecMarkdown();
+assert.ok(mdSpec.includes("# 主网调度大屏 · 工程交付设计说明书"));
+assert.ok(mdSpec.includes("`kpi1`") && mdSpec.includes("`cur_mw`") && mdSpec.includes("`set_var`"));
+
+// 2. Excel 选区三色阶热力图 + 全工作簿公式审计清单新表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 21,
+  config: {
+    sheets: [{
+      name: "运行表",
+      rows: 5,
+      cols: 4,
+      cells: {
+        "0,0": { value: "指标" }, "0,1": { value: "数值" },
+        "1,0": { value: "A" },   "1,1": { value: 10 },
+        "2,0": { value: "B" },   "2,1": { value: 50 },
+        "3,0": { value: "C" },   "3,1": { value: 90 },
+        "4,0": { value: "总计" }, "4,1": { value: "=SUM($B$2:$B$4)" },
+        "4,2": { value: "#{ds.total_mw}" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const hm = rpt._applyColorScaleHeatmap("blues");
+assert.equal(hm.ok, true);
+assert.equal(hm.coloredCount, 3);
+assert.equal(rpt.sheet.cells["1,1"].style.bg, "#EFF6FF");
+assert.equal(rpt.sheet.cells["3,1"].style.bg, "#1D4ED8");
+assert.equal(rpt.sheet.cells["3,1"].style.color, "#FFFFFF"); // 深蓝底自动切白字
+
+const fa = rpt._buildFormulaAuditSheet();
+assert.equal(fa.ok, true);
+assert.equal(fa.sheetName, "公式审计清单");
+assert.equal(fa.formulaCount, 1);
+assert.equal(fa.bindingCount, 1);
+assert.equal(rpt.sheet.cells["1,1"].value, "B5");
+assert.equal(rpt.sheet.cells["1,3"].value, "'=SUM($B$2:$B$4)");
+assert.equal(rpt.sheet.cells["1,5"].value, "绝对引用");
+
+// 3. Word 静态表格按列合并相邻相同值单元格 + 文档字数与阅读时长统计
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "第一章 调度概况" },
+    { id: "p1", type: "paragraph", text: "本系统 SCADA 运行稳定，出力 350 MW，动态值 #{ds.mw}。" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 5,
+        cols: 2,
+        merges: [],
+        cells: {
+          "0,0": { display: "区域" }, "0,1": { display: "站点" },
+          "1,0": { display: "华东" }, "1,1": { display: "甲站" },
+          "2,0": { display: "华东" }, "2,1": { display: "乙站" },
+          "3,0": { display: "华北" }, "3,1": { display: "丙站" },
+          "4,0": { display: "华北" }, "4,1": { display: "丁站" },
+        },
+      },
+    },
+  ],
+};
+const mg = doc._mergeAdjacentIdenticalCells("t1", 0);
+assert.equal(mg.ok, true);
+assert.equal(mg.mergedGroups, 2);
+assert.equal(mg.mergedCells, 4);
+const merges = doc.config.blocks[2].staticGrid.merges;
+assert.deepEqual(merges, [
+  { r1: 1, c1: 0, r2: 2, c2: 0 },
+  { r1: 3, c1: 0, r2: 4, c2: 0 },
+]);
+
+const rd = doc._computeDocumentReadabilityStats();
+assert.equal(rd.headings, 1);
+assert.equal(rd.paragraphs, 1);
+assert.equal(rd.tables, 1);
+assert.equal(rd.dynamicBindings, 1);
+assert.ok(rd.cnChars > 10 && rd.enWords >= 2 && rd.readMin >= 1);
+
+console.log("ROUND21_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-21 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND21_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 热力色阶真 .xlsx 底色填充 + Word 纵向合并真 .docx <w:vMerge>
+    r_out = render_report({
+        "sheets": [{
+            "name": "热力",
+            "rows": 3, "cols": 2,
+            "cells": {
+                "0,0": {"value": "项"}, "0,1": {"value": "值"},
+                "1,0": {"value": "低"}, "1,1": {"value": 10, "style": {"bg": "#EFF6FF", "color": "#0F172A"}},
+                "2,0": {"value": "高"}, "2,1": {"value": 90, "style": {"bg": "#1D4ED8", "color": "#FFFFFF"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["B3"].fill.start_color.rgb.endswith("1D4ED8")
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "分组表",
+            "staticGrid": {
+                "rows": 3, "cols": 2,
+                "merges": [{"r1": 1, "c1": 0, "r2": 2, "c2": 0}],
+                "cells": {
+                    "0,0": {"display": "区域"}, "0,1": {"display": "站点"},
+                    "1,0": {"display": "华东"}, "1,1": {"display": "甲站"},
+                    "2,0": {"display": "华东"}, "2,1": {"display": "乙站"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("vmerge_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "w:vMerge" in xml_s

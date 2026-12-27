@@ -3295,6 +3295,7 @@ export class DocDesigner {
         item("insertTotalRow", "∑ 插入表尾汇总行"),
         item("dedupTableRows", "⊟ 删除表格重复行"),
         item("exportTableCsv", "📤 导出此表为 CSV"),
+        item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3348,6 +3349,7 @@ export class DocDesigner {
         item("insertTotalRow", "∑ 插入表尾汇总行"),
         item("dedupTableRows", "⊟ 删除表格重复行"),
         item("exportTableCsv", "📤 导出此表为 CSV"),
+        item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3399,6 +3401,7 @@ export class DocDesigner {
         item("insertTotalRow", "∑ 插入表尾汇总行"),
         item("dedupTableRows", "⊟ 删除表格重复行"),
         item("exportTableCsv", "📤 导出此表为 CSV"),
+        item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4686,6 +4689,9 @@ export class DocDesigner {
     } else if (act === "exportTableCsv") {
       this._exportStaticTableCsv(bid);
       return;
+    } else if (act === "mergeAdjSame") {
+      const res = this._mergeAdjacentIdenticalCells(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -8330,6 +8336,7 @@ export class DocDesigner {
         else if (cmd === "normalizeUnits") this._normalizeEngineeringUnits();
         else if (cmd === "extractAcronyms") this._insertAcronymsGlossaryTable();
         else if (cmd === "deepCleanSpace") this._deepCleanDocumentWhitespace();
+        else if (cmd === "docReadability") this._openReadabilityModal();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -19139,6 +19146,172 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast(`已深度净化 ${updates.length} 个段落的多余空白与零宽字符`, "ok");
     return { cleanedBlocks: updates.length };
+  }
+
+  /**
+   * 借鉴 Word / 报表分组表格美化：一键将静态表格指定列中纵向相邻且内容完全相同的非空单元格合并（保留首行表头，导出 .docx 原生生成 <w:vMerge>，单步撤销）
+   */
+  _mergeAdjacentIdenticalCells(bid, colIdx = 0, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法合并单元格", "warn"); return { ok: false, mergedGroups: 0, mergedCells: 0 }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, mergedGroups: 0, mergedCells: 0 };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    const cIdx = Math.max(0, Math.min(cols - 1, Number(colIdx || 0)));
+    const startRow = opts.keepHeader === false ? 0 : 1;
+    if (rows - startRow <= 1) {
+      showToast("数据行不足 2 行，无法合并相邻相同单元格", "info");
+      return { ok: false, mergedGroups: 0, mergedCells: 0 };
+    }
+
+    const existing = Array.isArray(g.merges) ? g.merges : [];
+    const isCovered = (r) => existing.some((m) => Number(m.c1) <= cIdx && Number(m.c2) >= cIdx && Number(m.r1) <= r && Number(m.r2) >= r);
+    const getVal = (r) => String(g.cells[`${r},${cIdx}`]?.display ?? g.cells[`${r},${cIdx}`]?.value ?? "").trim();
+
+    const newMerges = [];
+    let r = startRow;
+    while (r < rows) {
+      if (isCovered(r)) { r++; continue; }
+      const v = getVal(r);
+      if (!v) { r++; continue; }
+      let endR = r;
+      while (endR + 1 < rows && !isCovered(endR + 1) && getVal(endR + 1) === v) {
+        endR++;
+      }
+      if (endR > r) {
+        newMerges.push({ r1: r, c1: cIdx, r2: endR, c2: cIdx });
+      }
+      r = endR + 1;
+    }
+
+    if (!newMerges.length) {
+      showToast(`第 ${cIdx + 1} 列未发现可合并的相邻相同单元格`, "info");
+      return { ok: true, mergedGroups: 0, mergedCells: 0 };
+    }
+    if (!opts.skipUndo) this._pushUndo?.(`合并第 ${cIdx + 1} 列相邻相同单元格 (${newMerges.length} 组)`);
+    g.merges = [...existing, ...newMerges];
+    let mergedCells = 0;
+    newMerges.forEach((m) => {
+      mergedCells += (m.r2 - m.r1 + 1);
+      const topKey = `${m.r1},${cIdx}`;
+      if (g.cells[topKey]) {
+        g.cells[topKey].style = { ...(g.cells[topKey].style || { border: true }), valign: "middle" };
+      }
+    });
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已合并第 ${cIdx + 1} 列 ${newMerges.length} 组相邻相同单元格（共 ${mergedCells} 格）`, "ok");
+    }
+    return { ok: true, mergedGroups: newMerges.length, mergedCells };
+  }
+
+  /**
+   * 借鉴 Word 字数与可读性统计面板：全面统计中英文词数、段落、章节、图表/表格对象、动态绑定与估算阅读/朗读时长
+   */
+  _computeDocumentReadabilityStats() {
+    const blks = this.config?.blocks || [];
+    let cnChars = 0;
+    let enWords = 0;
+    let numTokens = 0;
+    let paragraphs = 0;
+    let headings = 0;
+    let tables = 0;
+    let charts = 0;
+    let mediaCount = 0;
+    let dynamicBindings = 0;
+    const bindRe = /#\{[^{}]+\}/g;
+
+    const countText = (s) => {
+      const txt = String(s || "");
+      const binds = txt.match(bindRe);
+      if (binds) dynamicBindings += binds.length;
+      const clean = txt.replace(bindRe, " ");
+      cnChars += (clean.match(/[\u4e00-\u9fa5]/g) || []).length;
+      enWords += (clean.match(/[A-Za-z]+(?:['-][A-Za-z]+)*/g) || []).length;
+      numTokens += (clean.match(/\b\d+(?:\.\d+)?\b/g) || []).length;
+    };
+
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "heading") { headings++; countText(b.text); }
+      else if (b.type === "paragraph") { if (String(b.text || "").trim()) paragraphs++; countText(b.text); }
+      else if (TEXT_FLOW_TYPES.has(b.type)) { countText(b.text); }
+      else if (b.type === "table") {
+        tables++; mediaCount++;
+        if (b.staticGrid?.cells) {
+          Object.values(b.staticGrid.cells).forEach((c) => countText(c?.display ?? c?.value ?? ""));
+        }
+      } else if (b.type === "chart") { charts++; mediaCount++; }
+      else if (["image", "report", "kpi", "code", "math", "shape", "textbox", "barcode", "attachment"].includes(b.type)) {
+        mediaCount++;
+      }
+    });
+
+    const totalWords = cnChars + enWords + numTokens;
+    const readMin = Math.max(1, Math.ceil(totalWords / 350));
+    const speakMin = Math.max(1, Math.ceil(totalWords / 180));
+    return {
+      totalWords, cnChars, enWords, numTokens,
+      paragraphs, headings, tables, charts, mediaCount, dynamicBindings,
+      readMin, speakMin,
+    };
+  }
+
+  /** 打开 Word 风格「文档字数、结构与阅读时长统计」弹窗（支持复制摘要或文首插入概览信息卡） */
+  _openReadabilityModal() {
+    if (!this.config) return;
+    const st = this._computeDocumentReadabilityStats();
+    const old = document.getElementById("docReadabilityModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docReadabilityModal";
+    mask.className = "modal-backdrop open";
+    const summaryText = `全文共 ${st.totalWords} 字（中文 ${st.cnChars} / 英文 ${st.enWords} / 数字 ${st.numTokens}），含 ${st.headings} 个章节、${st.paragraphs} 个正文段、${st.tables} 张表格、${st.charts} 个图表、${st.dynamicBindings} 处动态绑定；预计阅读约 ${st.readMin} 分钟（朗读约 ${st.speakMin} 分钟）。`;
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>文档字数与阅读时长统计</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="drmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+            <tbody>
+              <tr><td style="padding:5px 8px;color:var(--text-secondary);vertical-align:middle;">总字数 / 词数</td><td class="mono" style="padding:5px 8px;font-weight:700;vertical-align:middle;">${st.totalWords}（中文 ${st.cnChars} · 英文 ${st.enWords} · 数字 ${st.numTokens}）</td></tr>
+              <tr><td style="padding:5px 8px;color:var(--text-secondary);vertical-align:middle;">结构组成</td><td class="mono" style="padding:5px 8px;vertical-align:middle;">${st.headings} 章节 · ${st.paragraphs} 正文段 · ${st.tables} 表格 · ${st.charts} 图表 · ${st.mediaCount} 媒体对象</td></tr>
+              <tr><td style="padding:5px 8px;color:var(--text-secondary);vertical-align:middle;">动态数据绑定</td><td class="mono" style="padding:5px 8px;vertical-align:middle;">${st.dynamicBindings} 处 #{...} 表达式</td></tr>
+              <tr><td style="padding:5px 8px;color:var(--text-secondary);vertical-align:middle;">预计阅读 / 朗读</td><td class="mono" style="padding:5px 8px;font-weight:700;color:var(--accent);vertical-align:middle;">阅读 ≈ ${st.readMin} 分钟 · 朗读 ≈ ${st.speakMin} 分钟</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs btn-primary" id="drmInsCard">文首插入摘要卡</button>
+            <button type="button" class="btn btn-xs" id="drmCopy">复制摘要</button>
+          </div>
+          <button type="button" class="btn btn-xs" id="drmDone">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#drmClose").onclick = close;
+    mask.querySelector("#drmDone").onclick = close;
+    mask.querySelector("#drmCopy").onclick = async () => {
+      try { await navigator.clipboard.writeText(summaryText); showToast("已复制文档统计摘要", "ok"); }
+      catch { showToast("复制失败", "warn"); }
+    };
+    mask.querySelector("#drmInsCard").onclick = () => {
+      if (this.locked) { showToast("当前文档已锁定", "warn"); return; }
+      this._pushUndo?.("文首插入文档摘要信息卡");
+      const cid = `b_sum_${Date.now().toString(36)}`;
+      this.config.blocks.unshift({ id: cid, type: "callout", title: "文档摘要", text: summaryText, tone: "info" });
+      this.selectedBlockId = cid;
+      this.renderStage?.();
+      this._renderOutline?.();
+      showToast("已在文首插入文档摘要卡", "ok");
+      close();
+    };
   }
 
   /**

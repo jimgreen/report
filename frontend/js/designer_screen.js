@@ -934,6 +934,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "sync_style") this.syncStyleFromPrimary();
         else if (mAct.dataset.biMact === "grid_arrange") this.openGridArrangeModal();
         else if (mAct.dataset.biMact === "wrap_dialog") this.openWrapDialogModal();
+        else if (mAct.dataset.biMact === "fill_canvas_w") this.stretchSelectionToCanvasWidth();
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
@@ -957,6 +958,7 @@ export class ScreenDesigner {
     document.getElementById("btnBiLockBg")?.addEventListener("click", () => this.lockBackgroundWidgets());
     document.getElementById("btnBiGenNav")?.addEventListener("click", () => this.openGeneratePageNavModal());
     document.getElementById("btnBiRecolor")?.addEventListener("click", () => this.openBatchRecolorModal());
+    document.getElementById("btnBiExportSpec")?.addEventListener("click", () => this.openScreenSpecModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -5447,6 +5449,153 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴大屏自适应排版：将多选中的顶层未锁定组件按从左到右等宽平分铺满整个画布宽度（留统一边距与间距，单步可撤销）
+   */
+  stretchSelectionToCanvasWidth(opts = {}) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.parentId && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个顶层未锁定组件再执行铺满画布宽度", "info");
+      return { ok: false, count: 0, eachW: 0 };
+    }
+    const cfg = this.dashboard?.config || {};
+    const cw = Math.max(320, Number(cfg.canvas?.width || cfg.width || 1280));
+    const margin = Math.max(0, Math.round(Number(opts.margin ?? 16)));
+    const gap = Math.max(0, Math.round(Number(opts.gap ?? 12)));
+    const sorted = [...list].sort((a, b) => Number(a.x || 0) - Number(b.x || 0));
+    const topY = Math.min(...sorted.map((w) => Number(w.y || 0)));
+    const usable = Math.max(sorted.length * 40, cw - margin * 2 - gap * (sorted.length - 1));
+    const eachW = Math.floor(usable / sorted.length);
+    const rem = usable - eachW * sorted.length;
+
+    this.snapshot(`等宽平分铺满画布宽 (${sorted.length} 项)`);
+    let curX = margin;
+    sorted.forEach((w, idx) => {
+      const wPx = idx === sorted.length - 1 ? eachW + rem : eachW;
+      w.x = curX;
+      w.y = Math.round(topY);
+      w.w = wPx;
+      curX += wPx + gap;
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${sorted.length} 个组件等宽平分铺满 ${cw}px 画布（每项 ${eachW}px）`, "ok");
+    return { ok: true, count: sorted.length, eachW, canvasWidth: cw };
+  }
+
+  /**
+   * 借鉴 Qt / HMI 工程交付：一键汇总全大屏子页、组件对象表、双作用域内存变量与信号-槽联动拓扑为 Markdown 工程说明文档
+   */
+  buildScreenSpecMarkdown() {
+    const dash = this.dashboard || {};
+    const cfg = dash.config || {};
+    const pages = this.pages || [];
+    const cw = Number(cfg.canvas?.width || cfg.width || 1280);
+    const ch = Number(cfg.canvas?.height || cfg.height || 720);
+    const ixList = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    const varAudit = this.inspectMemoryVarsUsage();
+    const totalWidgets = pages.reduce((acc, p) => acc + (p?.widgets?.length || 0), 0);
+    const mdEsc = (s) => String(s ?? "—").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+
+    const lines = [
+      `# ${dash.name || "可视化大屏"} · 工程交付设计说明书`,
+      "",
+      `- **画布规格**：${cw} × ${ch} px`,
+      `- **子页总数**：${pages.length} 页`,
+      `- **组件总数**：${totalWidgets} 个`,
+      `- **内存变量**：${varAudit.summary.total} 个（已定义 ${varAudit.summary.definedCount} / 未定义引用 ${varAudit.summary.undefinedCount} / 孤立 ${varAudit.summary.unusedCount}）`,
+      `- **信号-槽联动**：${ixList.length} 条`,
+      "",
+      "## 一、子页与组件对象清单",
+      "",
+      "| 子页 | objectName | 标题 | 类型 | 坐标/尺寸 | 数据源 | 绑定变量 |",
+      "|---|---|---|---|---|---|---|",
+    ];
+    const idTitleMap = new Map();
+    pages.forEach((pg, pIdx) => {
+      const pName = pg.name || `第 ${pIdx + 1} 页`;
+      (pg.widgets || []).forEach((w) => {
+        idTitleMap.set(w.id, w.objectName || w.title || w.id);
+        lines.push(
+          `| ${mdEsc(pName)} | \`${mdEsc(w.objectName || w.id)}\` | ${mdEsc(w.title || "—")} | \`${mdEsc(w.type)}\` | (${w.x || 0},${w.y || 0}) ${w.w || 0}×${w.h || 0} | ${mdEsc(w.dataConfig?.datasetCode || "—")} | ${mdEsc(w.style?.bindVar || w.bindVar || "—")} |`
+        );
+      });
+    });
+
+    lines.push("", "## 二、双作用域内存变量清单", "", "| 变量名 | 作用域 | 初始值 | 读/写 | 状态 |", "|---|---|---|---|---|");
+    if (varAudit.items.length) {
+      varAudit.items.forEach((v) => {
+        lines.push(`| \`${mdEsc(v.name)}\` | ${v.scope || "page"} | \`${mdEsc(v.defined ? JSON.stringify(v.initValue) : "未定义")}\` | ${v.readCount} / ${v.writeCount} | ${v.status} |`);
+      });
+    } else {
+      lines.push("| — | — | — | — | — |");
+    }
+
+    lines.push("", "## 三、信号-槽联动拓扑表", "", "| # | 源组件 | 信号 | 目标 | 槽动作 | 参数摘要 |", "|---|---|---|---|---|---|");
+    if (ixList.length) {
+      ixList.forEach((ix, idx) => {
+        const src = idTitleMap.get(ix.sourceId) || ix.sourceId || "—";
+        const tgt = idTitleMap.get(ix.targetId) || ix.targetId || "—";
+        const pSum = ix.params ? JSON.stringify(ix.params).slice(0, 60) : "—";
+        lines.push(`| ${idx + 1} | ${mdEsc(src)} | \`${mdEsc(ix.signal)}\` | ${mdEsc(tgt)} | \`${mdEsc(ix.slot)}\` | \`${mdEsc(pSum)}\` |`);
+      });
+    } else {
+      lines.push("| — | — | — | — | — | — |");
+    }
+    return lines.join("\n");
+  }
+
+  /** 打开「全大屏工程交付说明书 (Markdown)」预览、复制与下载弹窗 */
+  openScreenSpecModal() {
+    if (!this.dashboard) return;
+    const md = this.buildScreenSpecMarkdown();
+    const old = document.getElementById("biSpecModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biSpecModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:680px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大屏工程交付说明书 (Markdown)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;">
+          <textarea class="ctrl-input mono" id="bsmText" rows="18" readonly style="width:100%;font-size:11.5px;line-height:1.5;resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-xs btn-primary" id="bsmCopy">复制 Markdown</button>
+            <button type="button" class="btn btn-xs" id="bsmDown">下载 .md 文件</button>
+          </div>
+          <button type="button" class="btn btn-xs" id="bsmDone">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const ta = mask.querySelector("#bsmText");
+    ta.value = md;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsmClose").onclick = close;
+    mask.querySelector("#bsmDone").onclick = close;
+    mask.querySelector("#bsmCopy").onclick = async () => {
+      try { await navigator.clipboard.writeText(md); showToast("已复制工程交付说明书到剪贴板", "ok"); }
+      catch { ta.select(); document.execCommand?.("copy"); showToast("已复制工程交付说明书", "ok"); }
+    };
+    mask.querySelector("#bsmDown").onclick = () => {
+      const safeName = String(this.dashboard?.name || "screen_spec").replace(/[\\/:*?"<>|]/g, "_");
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `${safeName}_设计说明书.md`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`已下载「${safeName}_设计说明书.md」`, "ok");
+    };
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -8262,6 +8411,7 @@ export class ScreenDesigner {
       ...(this.multiSelected && this.multiSelected.size >= 2 ? [
         { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
         { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
+        { id: "fill_canvas_w", label: "↔ 等宽平分铺满画布宽度" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
       ] : []),
@@ -8537,6 +8687,8 @@ export class ScreenDesigner {
         this.arrangeAsFormLayout();
       } else if (act === "grid_arrange") {
         this.openGridArrangeModal();
+      } else if (act === "fill_canvas_w") {
+        this.stretchSelectionToCanvasWidth();
       } else if (act === "wrap_dialog") {
         this.openWrapDialogModal();
       } else if (act === "sync_style") {

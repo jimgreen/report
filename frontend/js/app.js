@@ -3845,6 +3845,7 @@ async function bootstrap() {
           ["就地复刻组件", "Ctrl + D"],
           ["复制 / 剪切 / 粘贴", "Ctrl + C / X / V"],
           ["组件位置微调 (10px / 1px)", "方向键 / Shift+方向键"],
+          ["组件宽高微调 (10px / 1px)", "Ctrl + 方向键 (加 Shift 1px)"],
           ["退出弹窗聚焦 / 取消样式刷", "Esc"],
         ]
       : isWeb
