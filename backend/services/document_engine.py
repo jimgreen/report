@@ -202,11 +202,49 @@ def _extract_table_data(cfg: dict[str, Any], ds_cache: _DatasetCache) -> dict[st
         if has_dynamic_cell:
             from backend.services.report_engine import render_report
 
+            def _col_letters(ci: int) -> str:
+                n = ci + 1
+                out = ""
+                while n > 0:
+                    n, rem = divmod(n - 1, 26)
+                    out = chr(65 + rem) + out
+                return out
+
+            g_rows_lim = max(1, min(int(static_grid.get("rows") or 1), 200))
+            g_cols_lim = max(1, min(int(static_grid.get("cols") or 1), 40))
+
+            def _expand_word_dir_formula(expr: str, rr: int, cc: int) -> str:
+                s = expr.strip()
+                if not s.startswith("="):
+                    return expr
+                col_l = _col_letters(cc)
+                row_num = rr + 1
+
+                def _repl(m: re.Match[str]) -> str:
+                    kw = m.group(1).upper()
+                    if kw == "ABOVE":
+                        return f"{col_l}1:{col_l}{rr}" if rr > 0 else "0"
+                    if kw == "BELOW":
+                        return f"{col_l}{row_num + 1}:{col_l}{g_rows_lim}" if row_num < g_rows_lim else "0"
+                    if kw == "LEFT":
+                        return f"A{row_num}:{_col_letters(cc - 1)}{row_num}" if cc > 0 else "0"
+                    if kw == "RIGHT":
+                        return f"{_col_letters(cc + 1)}{row_num}:{_col_letters(g_cols_lim - 1)}{row_num}" if (cc + 1) < g_cols_lim else "0"
+                    return m.group(0)
+
+                return re.sub(r"\b(ABOVE|BELOW|LEFT|RIGHT)\b", _repl, s, flags=re.IGNORECASE)
+
             rpt_cells: dict[str, Any] = {}
             for k, cv in raw_cells.items():
                 if not isinstance(cv, dict):
                     continue
                 v = cv.get("value", cv.get("display", ""))
+                if isinstance(v, str) and v.strip().startswith("="):
+                    try:
+                        kr, kc = (int(p) for p in str(k).split(",")[:2])
+                        v = _expand_word_dir_formula(v, kr, kc)
+                    except Exception:
+                        pass
                 rpt_cells[k] = {
                     "value": v,
                     "style": cv.get("style") if isinstance(cv.get("style"), dict) else {},

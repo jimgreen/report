@@ -4246,23 +4246,63 @@ export class ScreenDesigner {
   }
 
   /**
-   * 借鉴 IDE 变量引用追踪：扫描全大屏内存变量 (config.vars) 的定义、读取点与写入点，检测未定义引用与孤立变量
+   * 借鉴 IDE 变量引用追踪：扫描全大屏双作用域内存变量 (config.vars + config.varSchema) 的定义、读取点与写入点，
+   * 兼容 vars./var./global. 前缀、bindMode、onVarChange 监听及弹窗嵌套分支，精准检测未定义引用与孤立变量
    */
   inspectMemoryVarsUsage() {
     const cfg = this.dashboard?.config || {};
     const definedVars = (cfg.vars && typeof cfg.vars === "object") ? cfg.vars : {};
+    const rawSchema = Array.isArray(cfg.varSchema)
+      ? cfg.varSchema
+      : (cfg.varSchema && typeof cfg.varSchema === "object"
+        ? Object.entries(cfg.varSchema).map(([name, meta]) => ({ name, ...(meta && typeof meta === "object" ? meta : {}) }))
+        : []);
+    const schemaByName = new Map();
+    const globalNames = new Set();
+    rawSchema.forEach((m) => {
+      if (!m || !m.name) return;
+      const base = String(m.name).trim().replace(/^(?:globals?|vars?)\./, "");
+      if (!base) return;
+      const isGlobal = m.scope === "global" || String(m.name).trim().startsWith("global.");
+      if (isGlobal) globalNames.add(base);
+      const initV = m.default !== undefined ? m.default : (m.defaultValue !== undefined ? m.defaultValue : m.initValue);
+      schemaByName.set(base, { isGlobal, initValue: initV });
+    });
+
     const pages = this.pages || [];
     const widgetLoc = new Map();
     const map = new Map();
-    const ensure = (name) => {
-      const k = String(name || "").trim();
+    const normVarKey = (rawName, explicitPrefix = "") => {
+      let s = String(rawName || "").trim();
+      if (!s) return "";
+      let isGlobal = explicitPrefix === "global" || explicitPrefix === "globals";
+      if (s.startsWith("globals.")) { isGlobal = true; s = s.slice(8); }
+      else if (s.startsWith("global.")) { isGlobal = true; s = s.slice(7); }
+      else if (s.startsWith("vars.")) { s = s.slice(5); }
+      else if (s.startsWith("var.")) { s = s.slice(4); }
+      if (!s) return "";
+      if (globalNames.has(s)) isGlobal = true;
+      return isGlobal ? `global.${s}` : s;
+    };
+
+    const ensure = (rawName, explicitPrefix = "") => {
+      const k = normVarKey(rawName, explicitPrefix);
       if (!k) return null;
       if (!map.has(k)) {
-        const isDef = Object.prototype.hasOwnProperty.call(definedVars, k);
+        const base = k.startsWith("global.") ? k.slice(7) : k;
+        const inVars = Object.prototype.hasOwnProperty.call(definedVars, k) || Object.prototype.hasOwnProperty.call(definedVars, base);
+        const inSchema = schemaByName.has(base);
+        const isDef = inVars || inSchema;
+        const initValue = Object.prototype.hasOwnProperty.call(definedVars, k)
+          ? definedVars[k]
+          : (Object.prototype.hasOwnProperty.call(definedVars, base)
+            ? definedVars[base]
+            : (inSchema ? schemaByName.get(base).initValue : undefined));
         map.set(k, {
           name: k,
           defined: isDef,
-          initValue: isDef ? definedVars[k] : undefined,
+          scope: k.startsWith("global.") ? "global" : "page",
+          initValue,
           readCount: 0,
           writeCount: 0,
           refs: [],
@@ -4272,14 +4312,15 @@ export class ScreenDesigner {
     };
 
     Object.keys(definedVars).forEach((k) => ensure(k));
+    schemaByName.forEach((meta, base) => ensure(meta.isGlobal ? `global.${base}` : base));
 
-    const tplRe = /\{\{\s*vars\.([A-Za-z0-9_\-]+)\s*\}\}/g;
+    const tplRe = /\{\{\s*(globals?|vars?)\.([A-Za-z0-9_\-]+)\s*\}\}/g;
     const scanTpl = (str, pageIdx, pageName, w, source) => {
-      if (typeof str !== "string" || !str.includes("vars.")) return;
+      if (typeof str !== "string" || !str.includes("{{")) return;
       tplRe.lastIndex = 0;
       let m;
       while ((m = tplRe.exec(str)) !== null) {
-        const rec = ensure(m[1]);
+        const rec = ensure(m[2], m[1]);
         if (!rec) continue;
         rec.readCount++;
         rec.refs.push({ pageIdx, pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.type, kind: "read", source });
@@ -4297,7 +4338,7 @@ export class ScreenDesigner {
           if (rec) {
             rec.readCount++;
             rec.refs.push({ pageIdx: pIdx, pageName: pName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.type, kind: "read", source: "bindVar" });
-            if (inputTypes.has(w.type)) {
+            if (inputTypes.has(w.type) && w.style?.bindMode !== "read") {
               rec.writeCount++;
               rec.refs.push({ pageIdx: pIdx, pageName: pName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.type, kind: "write", source: "bindVar(双向)" });
             }
@@ -4313,41 +4354,61 @@ export class ScreenDesigner {
     });
 
     const ixList = Array.isArray(cfg.interactions) ? cfg.interactions : [];
-    const exprVarRe = /\bvars\.([A-Za-z0-9_\-]+)\b/g;
-    ixList.forEach((ix) => {
-      if (!ix) return;
-      const loc = widgetLoc.get(ix.sourceId) || { pageIdx: 0, pageName: pages[0]?.name || "第 1 页", widget: { id: ix.sourceId, title: ix.sourceId || "全局联动" } };
+    const exprVarRe = /\b(globals?|vars?)\.([A-Za-z0-9_\-]+)\b/g;
+    const scanAction = (sl, params, cond, loc, labelPrefix = "联动") => {
       const w = loc.widget;
-      const sl = String(ix.slot || "");
-      const params = ix.params || {};
+      const p = params && typeof params === "object" ? params : {};
       if (["set_var", "toggle_var", "inc_var"].includes(sl)) {
-        const vn = params.varName || params.key || params.name;
+        const vn = p.varName || p.key || p.name;
         const rec = ensure(vn);
         if (rec) {
           rec.writeCount++;
-          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "write", source: `联动:${sl}` });
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "write", source: `${labelPrefix}:${sl}` });
         }
-      } else if (sl === "batch_set_var" && params.vars && typeof params.vars === "object") {
-        const keys = Array.isArray(params.vars) ? params.vars.map((x) => x?.name || x?.key) : Object.keys(params.vars);
+      } else if (sl === "batch_set_var" && p.vars && typeof p.vars === "object") {
+        const keys = Array.isArray(p.vars) ? p.vars.map((x) => x?.name || x?.key) : Object.keys(p.vars);
         keys.forEach((vn) => {
           const rec = ensure(vn);
           if (!rec) return;
           rec.writeCount++;
-          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "write", source: "联动:batch_set_var" });
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "write", source: `${labelPrefix}:batch_set_var` });
         });
       }
-      // 检测条件/参数里的 vars.xxx 读取
-      const condText = [ix.condition, params.value, params.expr, params.text].filter((x) => typeof x === "string").join(" ");
-      if (condText.includes("vars.")) {
+      const condText = [cond, p.value, p.expr, p.text, p.message, p.title].filter((x) => typeof x === "string").join(" ");
+      if (condText && /(?:globals?|vars?)\./.test(condText)) {
         exprVarRe.lastIndex = 0;
         let m;
         while ((m = exprVarRe.exec(condText)) !== null) {
-          const rec = ensure(m[1]);
+          const rec = ensure(m[2], m[1]);
           if (!rec) continue;
           rec.readCount++;
-          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "read", source: "联动表达式" });
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "read", source: `${labelPrefix}表达式` });
         }
       }
+      // 递归检查 confirm_dialog 等嵌套 onConfirm / onCancel 子动作
+      ["onConfirm", "onCancel"].forEach((branchKey) => {
+        const sub = p[branchKey];
+        const subList = Array.isArray(sub) ? sub : (sub && typeof sub === "object" ? [sub] : []);
+        subList.forEach((actObj) => {
+          if (actObj && typeof actObj === "object") {
+            scanAction(String(actObj.slot || actObj.action || ""), actObj.params || actObj, actObj.condition, loc, `${labelPrefix}.${branchKey}`);
+          }
+        });
+      });
+    };
+
+    ixList.forEach((ix) => {
+      if (!ix) return;
+      const loc = widgetLoc.get(ix.sourceId) || { pageIdx: 0, pageName: pages[0]?.name || "第 1 页", widget: { id: ix.sourceId, title: ix.sourceId || "全局联动" } };
+      if (ix.sourceId === "__var__" && ix.signal === "onVarChange") {
+        const watchVn = ix.params?.watchVar || ix.params?.sourceVar || ix.sourceVar;
+        const rec = ensure(watchVn);
+        if (rec) {
+          rec.readCount++;
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: ix.targetId || "", widgetTitle: `变量监听(${rec.name})`, kind: "read", source: "onVarChange" });
+        }
+      }
+      scanAction(String(ix.slot || ""), ix.params, ix.condition, loc, "联动");
     });
 
     const items = [...map.values()]

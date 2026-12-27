@@ -2812,3 +2812,152 @@ console.log("ROUND16_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-16 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND16_ALL_PASS" in res.stdout
+
+
+def test_e2e_backend_export_and_seed_runtime_consistency():
+    """前后端全链路端到端实测：Excel真.xlsx导出反读、Word静态表方向公式(=SUM(ABOVE)/LEFT)真.docx导出反读、Qt官方多页多弹窗种子大屏双作用域变量追踪0误报、Excel监视窗口持久化"""
+    import io
+    import json
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+    from backend.seed_v21_qt_suite import _build_qt_multipage_dialog_demo
+
+    # 1. Excel 端到端真渲染 + .xlsx 导出 + openpyxl 反读校验
+    rpt_cfg = {
+        "sheets": [
+            {
+                "name": "主表",
+                "rows": 5,
+                "cols": 4,
+                "hiddenRows": [2],
+                "customViews": [{"name": "精简视图", "hiddenRows": [2], "hiddenCols": []}],
+                "cells": {
+                    "0,0": {"value": "区域", "style": {"bold": True, "bg": "#EFF6FF", "border": True}},
+                    "0,1": {"value": "发电量", "style": {"bold": True, "bg": "#EFF6FF", "border": True}},
+                    "0,2": {"value": "占比", "style": {"bold": True, "bg": "#EFF6FF", "border": True}},
+                    "1,0": {"value": "华东"},
+                    "1,1": {"value": 100},
+                    "1,2": {"value": "=B2/SUM($B$2:$B$3)", "style": {"format": "percent_ratio"}},
+                    "2,0": {"value": "华北"},
+                    "2,1": {"value": 300, "style": {"bg": "#FEE2E2"}, "comment": "偏高离群: 300"},
+                    "2,2": {"value": "=B3/SUM($B$2:$B$3)", "style": {"format": "percent_ratio"}},
+                    "3,0": {"value": "合计", "style": {"bold": True, "borderBottom": "double"}},
+                    "3,1": {"value": "=SUM(B2:B3)", "style": {"bold": True, "borderBottom": "double"}},
+                    "3,2": {"value": "=SUM(C2:C3)", "style": {"bold": True, "format": "percent_ratio", "borderBottom": "double"}},
+                },
+            }
+        ]
+    }
+    r_out = render_report(rpt_cfg, {})
+    sh0 = r_out["sheets"][0]
+    assert sh0["cells"]["1,2"]["display"] == "25.00%"
+    assert sh0["cells"]["3,1"]["display"] in ("400", "400.0")
+    assert sh0["cells"]["2,1"]["comment"] == "偏高离群: 300"
+
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 0.25) < 1e-6
+    assert ws["C2"].number_format == "0.00%"
+    assert ws["B3"].comment is not None and "偏高离群: 300" in ws["B3"].comment.text
+    assert ws["B4"].border.bottom.style == "double"
+    assert ws.row_dimensions[3].hidden is True  # 0-based row 2 -> Excel row 3
+
+    # 2. Word 端到端真渲染 + .docx 导出 + word/document.xml 反读（含 =SUM(ABOVE) 与 =SUM(LEFT)）
+    doc_cfg = {
+        "page": {"size": "A4", "orientation": "portrait", "pageNumberStart": 1},
+        "blocks": [
+            {"id": "h1", "type": "heading", "level": 1, "text": "第一章 巡检综述", "bookmark": "sec_overview"},
+            {"id": "p1", "type": "paragraph", "text": "本季度新能源场站总发电量达到预期目标。", "firstLineIndent": 2},
+            {
+                "id": "t1",
+                "type": "table",
+                "title": "设备出力汇总",
+                "staticGrid": {
+                    "rows": 4,
+                    "cols": 3,
+                    "merges": [],
+                    "cells": {
+                        "0,0": {"display": "机组", "style": {"bold": True}},
+                        "0,1": {"display": "白班", "style": {"bold": True}},
+                        "0,2": {"display": "全天", "style": {"bold": True}},
+                        "1,0": {"display": "1#"},
+                        "1,1": {"display": "150"},
+                        "1,2": {"display": "150", "formula": "=SUM(LEFT)", "value": "=SUM(LEFT)"},
+                        "2,0": {"display": "2#"},
+                        "2,1": {"display": "225.5"},
+                        "2,2": {"display": "225.5", "formula": "=SUM(LEFT)", "value": "=SUM(LEFT)"},
+                        "3,0": {"display": "合计", "style": {"bold": True}},
+                        "3,1": {"display": "375.5", "formula": "=SUM(ABOVE)", "value": "=SUM(ABOVE)"},
+                        "3,2": {"display": "375.5", "formula": "=SUM(ABOVE)", "value": "=SUM(ABOVE)"},
+                    },
+                },
+            },
+        ],
+    }
+    d_out = render_document(doc_cfg, {})
+    tbl_out = d_out["blocks"][2]
+    assert tbl_out["rows"][-1][1] == "375.5"
+    assert tbl_out["rows"][-1][2] == "375.5"
+
+    docx_bytes = export_document_to_docx("e2e_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_text = zf.read("word/document.xml").decode("utf-8")
+    assert 'w:name="sec_overview"' in xml_text
+    assert "w:firstLine=" in xml_text
+    assert "375.5" in xml_text
+
+    # 3. 官方多页多弹窗种子大屏喂给 inspectMemoryVarsUsage() 必须 0 误报 + Excel watchList 持久化同步
+    mp_cfg = _build_qt_multipage_dialog_demo()
+    node_script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }), innerWidth: 1440, innerHeight: 900 };
+globalThis.document = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, removeEventListener() {}, body: { classList: { toggle() {}, contains: () => false } } };
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+
+const screenMod = await import(pathToFileURL(process.argv[1]).href);
+const sheetMod = await import(pathToFileURL(process.argv[2]).href);
+const seedCfg = JSON.parse(fs.readFileSync(0, 'utf8'));
+
+// 官方多页多弹窗示范大屏（含 varSchema 全局变量 global.operator_shift）必须 0 未定义误报
+const scr = new screenMod.ScreenDesigner({});
+scr.dashboard = { id: 99, config: seedCfg };
+scr._normalizePagesAndWidgets();
+const audit = scr.inspectMemoryVarsUsage();
+assert.equal(audit.summary.undefinedCount, 0, JSON.stringify(audit.items.filter(x => x.status === 'undefined_ref')));
+assert.ok(audit.items.some(x => x.name === 'global.operator_shift' && x.defined && x.scope === 'global'));
+
+// Excel 监视窗口 addWatchCell 同步持久化至 report.config.watchList
+const rpt = new sheetMod.SheetDesigner({});
+rpt.report = { id: 1, config: { sheets: [{ name: "主表", rows: 5, cols: 5, cells: {} }] } };
+rpt.activeSheetIdx = 0;
+assert.equal(rpt.addWatchCell(0, 2, 1), true);
+assert.equal(rpt.report.config.watchList.length, 1);
+assert.deepEqual(rpt.report.config.watchList[0], { sheetIdx: 0, sheetName: "主表", r: 2, c: 1 });
+
+console.log("E2E_CONSISTENCY_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            node_script,
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+        ],
+        input=json.dumps(mp_cfg, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"E2E consistency check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "E2E_CONSISTENCY_PASS" in res.stdout

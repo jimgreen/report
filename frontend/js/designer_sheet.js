@@ -1162,6 +1162,17 @@ export class SheetDesigner {
           ],
         };
       }
+      // 从已保存报表配置中恢复跨 Sheet 公式监视窗口清单
+      const savedWl = Array.isArray(this.report.config.watchList) ? this.report.config.watchList : [];
+      const sheetsLen = this.report.config.sheets.length;
+      this._watchList = savedWl
+        .filter((it) => it && Number.isFinite(Number(it.sheetIdx)) && Number(it.sheetIdx) >= 0 && Number(it.sheetIdx) < sheetsLen)
+        .map((it) => ({
+          sheetIdx: Number(it.sheetIdx),
+          sheetName: String(it.sheetName || this.report.config.sheets[Number(it.sheetIdx)]?.name || `Sheet${Number(it.sheetIdx) + 1}`),
+          r: Math.max(0, Number(it.r || 0)),
+          c: Math.max(0, Number(it.c || 0)),
+        }));
       this.activeSheetIdx = 0;
       this._allSheetSelected = false;
       this.sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
@@ -15839,7 +15850,19 @@ export class SheetDesigner {
     const exists = this._watchList.some((it) => it.sheetIdx === sIdx && it.r === rr && it.c === cc);
     if (exists) return false;
     this._watchList.push({ sheetIdx: sIdx, sheetName: sh.name || `Sheet${sIdx + 1}`, r: rr, c: cc });
+    this._syncWatchListToConfig();
     return true;
+  }
+
+  /** 将公式监视列表同步写回 report.config.watchList，随报表保存完整持久化至数据库 */
+  _syncWatchListToConfig() {
+    if (!this.report?.config) return;
+    this.report.config.watchList = (this._watchList || []).map((it) => ({
+      sheetIdx: Number(it.sheetIdx || 0),
+      sheetName: String(it.sheetName || ""),
+      r: Number(it.r || 0),
+      c: Number(it.c || 0),
+    }));
   }
 
   /** 将当前选区（最多 12 个单元格）批量添加至公式监视窗口并自动展开 */
@@ -15975,6 +15998,7 @@ export class SheetDesigner {
     box.querySelector("#btnRptWatchAdd")?.addEventListener("click", () => this.addWatchSelection());
     box.querySelector("#btnRptWatchClear")?.addEventListener("click", () => {
       this._watchList = [];
+      this._syncWatchListToConfig();
       this._renderWatchWindow();
     });
     box.querySelector("#btnRptWatchClose")?.addEventListener("click", () => this.toggleWatchWindow(false));
@@ -15984,6 +16008,7 @@ export class SheetDesigner {
         const i = Number(b.dataset.watchDel);
         if (i >= 0 && i < this._watchList.length) {
           this._watchList.splice(i, 1);
+          this._syncWatchListToConfig();
           this._renderWatchWindow();
         }
       });
