@@ -3300,6 +3300,7 @@ export class DocDesigner {
         item("tableToBullets", "≡ 转为结构化条目列表"),
         item("resetTblFmt", "🧹 清除表格多余格式"),
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
+        item("insertIndexCol", "🔢 最左侧插入序号列"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3358,6 +3359,7 @@ export class DocDesigner {
         item("tableToBullets", "≡ 转为结构化条目列表"),
         item("resetTblFmt", "🧹 清除表格多余格式"),
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
+        item("insertIndexCol", "🔢 最左侧插入序号列"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3414,6 +3416,7 @@ export class DocDesigner {
         item("tableToBullets", "≡ 转为结构化条目列表"),
         item("resetTblFmt", "🧹 清除表格多余格式"),
         item("hlColMinMax", "✦ 标亮当前列最大/最小值"),
+        item("insertIndexCol", "🔢 最左侧插入序号列"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4715,6 +4718,9 @@ export class DocDesigner {
       if (!res?.ok) return;
     } else if (act === "hlColMinMax") {
       const res = this._highlightTableColMinMax(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "insertIndexCol") {
+      const res = this._insertStaticTableIndexCol(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -19414,6 +19420,8 @@ export class DocDesigner {
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
+      { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
+      { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
       { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
@@ -19795,6 +19803,171 @@ export class DocDesigner {
       showToast(`已标亮第 ${cIdx + 1} 列最大值 (${maxVal}) 与最小值 (${minVal})`, "ok");
     }
     return { ok: true, maxVal, minVal, maxRows, minRows };
+  }
+
+  /**
+   * 借鉴 Word 工程与公文制表习惯：在静态表格最左侧一键插入递增序号列（首行自动填「序号」、跳过表尾合计行、同步右移 merges 与按比例分配 colWidths，单步撤销）
+   */
+  _insertStaticTableIndexCol(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法插入序号列", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    const rows = Math.max(1, Number(g.rows || 1));
+    const cols = Math.max(1, Number(g.cols || 1));
+    if (!opts.skipUndo) this._pushUndo?.("静态表格最左侧插入序号列");
+
+    // 1. 整体右移原有单元格坐标 1 列
+    const oldCells = g.cells || {};
+    const nextCells = {};
+    for (const [k, v] of Object.entries(oldCells)) {
+      const [r, c] = k.split(",").map(Number);
+      if (Number.isFinite(r) && Number.isFinite(c)) {
+        nextCells[`${r},${c + 1}`] = v;
+      }
+    }
+    // 2. 同步右移所有合并单元格坐标
+    if (Array.isArray(g.merges)) {
+      g.merges = g.merges.map((m) => ({
+        ...m,
+        c1: Number(m.c1 || 0) + 1,
+        c2: Number(m.c2 || 0) + 1,
+      }));
+    }
+    // 3. 按比例调整 colWidths（保持整表总宽稳定，不撑爆版心）
+    const oldWidths = Array.isArray(g.colWidths) && g.colWidths.length === cols
+      ? g.colWidths.map((w) => Math.max(36, Number(w || 100)))
+      : Array.from({ length: cols }, () => 120);
+    const totalW = oldWidths.reduce((a, b) => a + b, 0);
+    const idxW = Math.max(42, Math.min(60, Math.round(totalW * 0.1)));
+    const scale = totalW > idxW + cols * 28 ? (totalW - idxW) / totalW : 1;
+    g.colWidths = [idxW, ...oldWidths.map((w) => Math.max(32, Math.round(w * scale)))];
+    g.cols = cols + 1;
+
+    // 4. 填充第 0 列（首行表头 + 数据递增序号 + 表尾合计行跳过）
+    const keepHeader = opts.keepHeader !== false && rows >= 2;
+    let seq = 1;
+    let skippedSummary = false;
+    if (keepHeader) {
+      const hdrRef = nextCells["0,1"]?.style || { border: true };
+      nextCells["0,0"] = {
+        display: opts.headerTitle || "序号",
+        value: opts.headerTitle || "序号",
+        style: { ...hdrRef, bold: true, align: "center", border: hdrRef.border !== false },
+      };
+    }
+    const startR = keepHeader ? 1 : 0;
+    for (let r = startR; r < rows; r++) {
+      const firstOrigTxt = String(nextCells[`${r},1`]?.display ?? nextCells[`${r},1`]?.value ?? "").trim();
+      let rowHasFormula = false;
+      for (let c = 1; c < g.cols; c++) {
+        if (nextCells[`${r},${c}`]?.formula) { rowHasFormula = true; break; }
+      }
+      const isTailSummary = r === rows - 1 && (rowHasFormula || /^(合计|总计|小计|汇总|total)$/i.test(firstOrigTxt));
+      const rowRefStyle = nextCells[`${r},1`]?.style || { border: true };
+      if (isTailSummary) {
+        skippedSummary = true;
+        nextCells[`${r},0`] = {
+          display: "",
+          value: "",
+          style: { border: rowRefStyle.border !== false, bg: rowRefStyle.bg || "", align: "center", bold: Boolean(rowRefStyle.bold) },
+        };
+      } else {
+        const sNo = String(seq++);
+        nextCells[`${r},0`] = {
+          display: sNo,
+          value: sNo,
+          style: { border: rowRefStyle.border !== false, bg: rowRefStyle.bg || "", align: "center" },
+        };
+      }
+    }
+    g.cells = nextCells;
+    this._recalcStaticTableFormulas?.(blk);
+    blk.columns = Array.from({ length: g.cols }, (_, ci) => g.cells[`0,${ci}`]?.display || "");
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已在表格最左侧插入序号列（共编号 ${seq - 1} 行）`, "ok");
+    }
+    return { ok: true, cols: g.cols, numberedRows: seq - 1, skippedSummary };
+  }
+
+  /** 从命令面板触发：对当前选中或首个静态表格执行最左侧插入序号列 */
+  _runInsertIndexColOnActiveTable() {
+    const bid = this._stblSel?.bid || this.selectedBlockId || (this.config?.blocks || []).find((b) => b?.type === "table" && b.staticGrid)?.id;
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+    if (!blk) {
+      showToast("当前文档未找到可操作的静态表格", "info");
+      return { ok: false };
+    }
+    return this._insertStaticTableIndexCol(blk.id);
+  }
+
+  /**
+   * 借鉴 Word 中文排版校对规范：将全文正文、标题及静态表格中的全角英数字（Ａ-Ｚ / ａ-ｚ / ０-９）一键转为标准半角，
+   * 严格保护中文全角标点与 #{...} 动态表达式及 URL（单步可撤销）
+   */
+  _normalizeFullwidthAlnum() {
+    if (this.locked) { showToast("当前文档已锁定，无法执行全角转半角", "warn"); return { changedBlocks: 0, convertedChars: 0 }; }
+    if (!this.config) return { changedBlocks: 0, convertedChars: 0 };
+    const protectRe = /(#\{[^{}]+\}|https?:\/\/[^\s]+)/g;
+    const fwAlnumRe = /[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g;
+    const convertStr = (s) => {
+      let cnt = 0;
+      const out = String(s || "").split(protectRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}")) || /^https?:\/\//i.test(seg)) return seg;
+        return seg.replace(fwAlnumRe, (ch) => {
+          cnt++;
+          return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+        });
+      }).join("");
+      return { out, cnt };
+    };
+
+    const blockOps = [];
+    const cellOps = [];
+    let convertedChars = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b) return;
+      if (TEXT_FLOW_TYPES.has(b.type) && typeof b.text === "string" && b.text) {
+        const { out, cnt } = convertStr(b.text);
+        if (cnt > 0 && out !== b.text) {
+          convertedChars += cnt;
+          blockOps.push({ blk: b, out });
+        }
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        let hit = false;
+        Object.values(b.staticGrid.cells).forEach((cell) => {
+          if (!cell || cell.formula || typeof cell.display !== "string" || !cell.display) return;
+          const { out, cnt } = convertStr(cell.display);
+          if (cnt > 0 && out !== cell.display) {
+            convertedChars += cnt;
+            cellOps.push({ cell, out });
+            hit = true;
+          }
+        });
+        if (hit) blockOps.push({ blk: b, isTable: true });
+      }
+    });
+
+    if (!convertedChars) {
+      showToast("全文未发现需要转换的全角英数字", "info");
+      return { changedBlocks: 0, convertedChars: 0 };
+    }
+    this._pushUndo?.(`全角英数字转标准半角 (${convertedChars} 字符)`);
+    blockOps.forEach((op) => {
+      if (!op.isTable) {
+        op.blk.text = op.out;
+        delete op.blk.html;
+      }
+    });
+    cellOps.forEach((op) => {
+      op.cell.display = op.out;
+      if (!op.cell.formula && typeof op.cell.value === "string") op.cell.value = op.out;
+      delete op.cell.html;
+    });
+    this.renderStage?.();
+    showToast(`已转换 ${blockOps.length} 个区块中的 ${convertedChars} 个全角英数字为标准半角`, "ok");
+    return { changedBlocks: blockOps.length, convertedChars };
   }
 
   /**

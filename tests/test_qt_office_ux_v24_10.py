@@ -4868,3 +4868,291 @@ console.log("ROUND25_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert 'w:fill="DCFCE7"' in xml_s and 'w:fill="FEE2E2"' in xml_s
+
+
+def test_round26_qt_i18n_stack_sheet_serial_padzero_and_doc_indexcol_fw2hw_e2e():
+    """第 26 轮全栈真运行态与真导出测试：Qt 文案导出/回填与零间距紧贴、Excel 序号列与编码左补零真 .xlsx 反读、Word 表格序号列真 .docx 反读与全角英数字转半角"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 可翻译文本导出/回填 JSON + 水平/垂直零间距紧贴堆叠
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 26,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [
+      {
+        name: "总控台",
+        widgets: [
+          { id: "w_a", type: "kpi", title: "有功负荷", text: "220.5", x: 100, y: 80, w: 180, h: 90, style: { unit: "MW" } },
+          { id: "w_b", type: "ctrl_button", title: "下发指令", text: "{{vars.cmd}}", okText: "确认执行", x: 350, y: 120, w: 140, h: 60, style: {} },
+          { id: "w_c", type: "kpi", title: "频率监测", x: 600, y: 40, w: 160, h: 70, style: {} },
+        ],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+const exp = scr.exportScreenTextsMap();
+assert.equal(exp.entries["page[0].name"], "总控台");
+assert.equal(exp.entries["w:w_a.title"], "有功负荷");
+assert.equal(exp.entries["w:w_a.style.unit"], "MW");
+assert.equal(exp.entries["w:w_b.okText"], "确认执行");
+// 纯数字与纯模板变量不进入翻译字典
+assert.equal(exp.entries["w:w_a.text"], undefined);
+assert.equal(exp.entries["w:w_b.text"], undefined);
+
+const imp = scr.importScreenTextsMap({
+  entries: {
+    "page[0].name": "Control Hub",
+    "w:w_a.title": "Active Load",
+    "w:w_b.okText": "Execute",
+    "w:nonexist.title": "Ignored",
+  },
+});
+assert.equal(imp.ok, true);
+assert.equal(imp.updatedCount, 3);
+assert.deepEqual(imp.unknownKeys, ["w:nonexist.title"]);
+assert.equal(scr.pages[0].name, "Control Hub");
+assert.equal(scr.widgets.find((w) => w.id === "w_a").title, "Active Load");
+assert.equal(scr.widgets.find((w) => w.id === "w_b").okText, "Execute");
+
+scr.multiSelected = new Set(["w_a", "w_b", "w_c"]);
+const sh = scr.stackSelectionTightly("horizontal");
+assert.equal(sh.ok, true);
+assert.equal(sh.totalSpan, 180 + 140 + 160);
+const wa = scr.widgets.find((w) => w.id === "w_a");
+const wb = scr.widgets.find((w) => w.id === "w_b");
+const wc = scr.widgets.find((w) => w.id === "w_c");
+assert.equal(wa.x, 100); assert.equal(wa.y, 80);
+assert.equal(wb.x, 280); assert.equal(wb.y, 80);
+assert.equal(wc.x, 420); assert.equal(wc.y, 80);
+
+const sv = scr.stackSelectionTightly("vertical");
+assert.equal(sv.ok, true);
+assert.equal(sv.totalSpan, 90 + 60 + 70);
+assert.equal(wa.y, 80);
+assert.equal(wb.y, 170);
+assert.equal(wc.y, 230);
+
+// 2. Excel 最左侧插入递增序号列 + 选区编码左补零定长规整
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 26,
+  config: {
+    sheets: [{
+      name: "台账",
+      rows: 5,
+      cols: 3,
+      colWidths: { "0": 110, "1": 100 },
+      merges: [{ r1: 0, c1: 0, r2: 0, c2: 0 }],
+      cells: {
+        "0,0": { value: "设备编码", style: { bold: true, bg: "#EFF6FF" } },
+        "0,1": { value: "名称", style: { bold: true } },
+        "1,0": { value: 7 },
+        "1,1": { value: "1#主变" },
+        "2,0": { value: "42" },
+        "2,1": { value: "2#主变" },
+        "3,0": { value: "=SUM(A2:A3)" },
+        "3,1": { value: "公式保护" },
+        "4,0": { value: "合计" },
+        "4,1": { value: "2台" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 1 };
+const ser = rpt._insertSerialNoColumn();
+assert.equal(ser.ok, true);
+assert.equal(ser.headerAdded, true);
+assert.equal(ser.count, 3);
+assert.equal(ser.skippedSummary, true);
+assert.equal(rpt.sheet.cells["0,0"].value, "序号");
+assert.equal(rpt.sheet.cells["1,0"].value, 1);
+assert.equal(rpt.sheet.cells["2,0"].value, 2);
+assert.equal(rpt.sheet.cells["3,0"].value, 3);
+assert.equal(rpt.sheet.cells["4,0"].value, ""); // 合计行留空
+assert.equal(rpt.sheet.cells["1,1"].value, 7);  // 原列整体右移
+assert.equal(rpt.sheet.merges[0].c1, 1);
+
+// 对原编码列（现第 1 列）执行 5 位左补零 + 前缀
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 1 };
+const pz = rpt._padSelectionLeadingZeros(5, { prefix: "EQ-" });
+assert.equal(pz.ok, true);
+assert.equal(pz.updatedCount, 2);
+assert.equal(rpt.sheet.cells["0,1"].value, "设备编码"); // 表头不改
+assert.equal(rpt.sheet.cells["1,1"].value, "EQ-00007");
+assert.equal(rpt.sheet.cells["1,1"].style.format, "text");
+assert.equal(rpt.sheet.cells["2,1"].value, "EQ-00042");
+assert.equal(rpt.sheet.cells["2,1"].style.format, "text");
+assert.equal(rpt.sheet.cells["3,1"].value, "=SUM(B2:B3)"); // 公式同步偏移且不受补零破坏
+
+// 3. Word 静态表格最左侧插入序号列 + 全文与表格全角英数字转标准半角
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    {
+      id: "p1",
+      type: "paragraph",
+      text: "２０２６年度ＡＢＣ－１２３运行报告，详见（第１章）；指标：#{Ａ１_VAL}。",
+    },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 4,
+        cols: 2,
+        colWidths: [180, 180],
+        merges: [{ r1: 3, c1: 0, r2: 3, c2: 1 }],
+        cells: {
+          "0,0": { display: "站点", style: { bold: true, bg: "#EFF6FF" } }, "0,1": { display: "编号", style: { bold: true } },
+          "1,0": { display: "东区变" }, "1,1": { display: "ＳＴ－０１" },
+          "2,0": { display: "西区变" }, "2,1": { display: "ＳＴ－０２" },
+          "3,0": { display: "合计" },   "3,1": { display: "" },
+        },
+      },
+    },
+  ],
+};
+const fw = doc._normalizeFullwidthAlnum();
+assert.equal(fw.changedBlocks, 2);
+assert.ok(fw.convertedChars >= 16);
+// 全角英数字已转半角，中文标点（，。（）；）与 #{Ａ１_VAL} 完好受保护
+assert.equal(doc.config.blocks[0].text, "2026年度ABC－123运行报告，详见（第1章）；指标：#{Ａ１_VAL}。");
+assert.equal(doc.config.blocks[1].staticGrid.cells["1,1"].display, "ST－01");
+assert.equal(doc.config.blocks[1].staticGrid.cells["2,1"].display, "ST－02");
+
+const ic = doc._insertStaticTableIndexCol("t1");
+assert.equal(ic.ok, true);
+assert.equal(ic.cols, 3);
+assert.equal(ic.numberedRows, 2);
+assert.equal(ic.skippedSummary, true);
+const g = doc.config.blocks[1].staticGrid;
+assert.equal(g.colWidths.length, 3);
+assert.equal(g.merges[0].c1, 1);
+assert.equal(g.merges[0].c2, 2);
+assert.equal(g.cells["0,0"].display, "序号");
+assert.equal(g.cells["1,0"].display, "1");
+assert.equal(g.cells["2,0"].display, "2");
+assert.equal(g.cells["3,0"].display, "");
+assert.equal(g.cells["1,2"].display, "ST－01");
+
+// 命令面板三端均收录第 26 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("texts_i18n_io") && scrIds.includes("stack_tight_h") && scrIds.includes("stack_tight_v"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("insert_serial_col") && shIds.includes("pad_leading_zeros"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("fullwidth_alnum") && docIds.includes("tbl_insert_index_col"));
+
+console.log("ROUND26_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-26 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND26_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 补零定长前导零真 .xlsx 反读（必须保留文本前导零且格式为 "@"）
+    r_out = render_report({
+        "sheets": [{
+            "name": "编码表",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "序号"}, "0,1": {"value": "纯数字补零"}, "0,2": {"value": "前缀编码"},
+                "1,0": {"value": 1}, "1,1": {"value": "0007", "style": {"format": "text"}}, "1,2": {"value": "EQ-00007", "style": {"format": "text"}},
+                "2,0": {"value": 2}, "2,1": {"value": "0042", "style": {"format": "text"}}, "2,2": {"value": "EQ-00042", "style": {"format": "text"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["B2"].value == "0007" and ws["B2"].number_format == "@"
+    assert ws["B3"].value == "0042" and ws["B3"].number_format == "@"
+    assert ws["C2"].value == "EQ-00007" and ws["C2"].number_format == "@"
+
+    # 5. Word 表格插入序号列（含右移合并区）真 .docx 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "带序号台账",
+            "staticGrid": {
+                "rows": 3, "cols": 3,
+                "colWidths": [48, 160, 160],
+                "merges": [{"r1": 2, "c1": 1, "r2": 2, "c2": 2}],
+                "cells": {
+                    "0,0": {"display": "序号", "style": {"bold": True, "align": "center"}},
+                    "0,1": {"display": "站点", "style": {"bold": True}},
+                    "0,2": {"display": "编号", "style": {"bold": True}},
+                    "1,0": {"display": "1", "style": {"align": "center"}},
+                    "1,1": {"display": "东区变"},
+                    "1,2": {"display": "ST-01"},
+                    "2,0": {"display": ""},
+                    "2,1": {"display": "合计：1站"},
+                    "2,2": {"display": ""},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("indexcol_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "序号" in xml_s and "ST-01" in xml_s and 'w:gridSpan w:val="2"' in xml_s

@@ -15239,6 +15239,8 @@ export class SheetDesigner {
       { id: "pos_neg_color", label: "选区正负涨跌/偏差一键红绿配色", kbd: "", kw: "正负 涨跌 红绿 偏差 配色 颜色", run: () => this._openPosNegColorModal() },
       { id: "quick_num_fmt", label: "选区快捷数字格式预设 (千分位/货币/百分比)", kbd: "", kw: "数字格式 千分位 货币 两位小数 百分比 format", run: () => this._openQuickNumFmtModal() },
       { id: "hl_by_rule", label: "按条件规则快速高亮单元格 (> / < / == / 包含)", kbd: "", kw: "条件 高亮 规则 大于 小于 包含 highlight rule", run: () => this._openHighlightByRuleModal() },
+      { id: "insert_serial_col", label: "选区最左侧一键插入递增序号列 (1, 2, 3...)", kbd: "", kw: "序号 编号 插入列 递增 serial index", run: () => this._insertSerialNoColumn() },
+      { id: "pad_leading_zeros", label: "选区编码左侧补零定长规整 (0001 防丢前导零)", kbd: "", kw: "补零 前导零 定长 编码 工单号 pad zero", run: () => this._openPadZerosModal() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
       { id: "clear_comments", label: "一键清空选区全部批注", kbd: "", kw: "清除批注 删除批注 comment", run: () => this._clearSelectionComments() },
       { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
@@ -15795,6 +15797,184 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已清空 ${targets.length} 个单元格批注`, "ok");
     return { clearedCount: targets.length };
+  }
+
+  /**
+   * 借鉴 Excel 报表制表高频操作：在选区最左侧插入递增序号列（自动识别首行表头与表尾合计行，单步可撤销）
+   */
+  _insertSerialNoColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, count: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法插入序号列", "warn");
+      return { ok: false, count: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const oldCells = this.sheet.cells || {};
+    // 判定首行是否为文本表头（选中至少 2 行，且首行选区内存在文本且无纯数字/公式）
+    let headerAdded = false;
+    if (opts.headerRow !== false && r2 > r1) {
+      let hasText = false;
+      let hasNumOrFormula = false;
+      for (let c = c1; c <= c2; c++) {
+        const raw = oldCells[`${r1},${c}`]?.value;
+        if (raw === undefined || raw === null || String(raw).trim() === "") continue;
+        const s = String(raw).trim();
+        if (s.startsWith("=") || /^[+-]?\d+(\.\d+)?%?$/.test(s)) hasNumOrFormula = true;
+        else hasText = true;
+      }
+      if (hasText && !hasNumOrFormula) headerAdded = true;
+    }
+
+    this.snapshot(`左侧插入递增序号列`);
+    // 将 >= c1 的单元格、列宽、合并区与公式引用整体右移 1 列
+    const newCells = {};
+    for (const [k, v] of Object.entries(oldCells)) {
+      const [r, c] = k.split(",").map(Number);
+      newCells[`${r},${c >= c1 ? c + 1 : c}`] = v;
+    }
+    this.sheet.cells = newCells;
+    const oldW = this.sheet.colWidths || {};
+    const newW = {};
+    for (const [k, v] of Object.entries(oldW)) {
+      const c = Number(k);
+      newW[String(c >= c1 ? c + 1 : c)] = v;
+    }
+    newW[String(c1)] = 56;
+    this.sheet.colWidths = newW;
+    this.sheet.merges = (this.sheet.merges || []).map((m) => ({
+      r1: m.r1,
+      r2: m.r2,
+      c1: m.c1 >= c1 ? m.c1 + 1 : m.c1,
+      c2: m.c2 >= c1 ? m.c2 + 1 : m.c2,
+    }));
+    this._shiftSheetRefsOnColChange?.(c1, 1, null);
+    this.sheet.cols = (this.sheet.cols || 10) + 1;
+
+    // 写入表头与数据序号
+    let seq = 1;
+    let skippedSummary = false;
+    if (headerAdded) {
+      const rightHdr = newCells[`${r1},${c1 + 1}`];
+      newCells[`${r1},${c1}`] = {
+        value: opts.headerTitle || "序号",
+        style: { ...(rightHdr?.style || {}), bold: true, align: "center", border: true },
+      };
+    }
+    const startR = headerAdded ? r1 + 1 : r1;
+    for (let r = startR; r <= r2; r++) {
+      const rightVal = String(newCells[`${r},${c1 + 1}`]?.value ?? "").trim();
+      const isTailSummary = r === r2 && /^(合计|总计|小计|汇总|total)$/i.test(rightVal);
+      if (isTailSummary) {
+        skippedSummary = true;
+        newCells[`${r},${c1}`] = { value: "", style: { ...(newCells[`${r},${c1 + 1}`]?.style || {}), align: "center", border: true } };
+        continue;
+      }
+      newCells[`${r},${c1}`] = { value: seq++, style: { align: "center", border: true } };
+    }
+    this.sel = { r1, c1, r2, c2: c2 + 1 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    const count = seq - 1;
+    showToast(`已在第 ${c1 + 1} 列左侧插入递增序号列（共 ${count} 条）`, "ok");
+    return { ok: true, col: c1, headerAdded, count, skippedSummary };
+  }
+
+  /**
+   * 借鉴 Excel 文本前导零规整：将选区内纯数字编码统一左侧补零至定长，并强制设置 format="text" 防 .xlsx 导出丢失前导零（单步可撤销）
+   */
+  _padSelectionLeadingZeros(width = 4, opts = {}) {
+    if (!this.sheet) return { ok: false, updatedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法修改编码格式", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const targetWidth = Math.max(2, Math.min(24, Math.floor(Number(width || 4))));
+    const prefix = String(opts.prefix || "");
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const targets = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || cell.value === undefined || cell.value === null) continue;
+        const s = String(cell.value).trim();
+        if (!s || s.startsWith("=")) continue;
+        // 若指定了前缀且单元格已带该前缀，剥离后重新补零对齐
+        const body = prefix && s.startsWith(prefix) ? s.slice(prefix.length) : s;
+        if (!/^\d+$/.test(body)) continue;
+        const nextVal = prefix + body.padStart(targetWidth, "0");
+        if (nextVal !== cell.value || cell.style?.format !== "text") {
+          targets.push({ cell, nextVal });
+        }
+      }
+    }
+    if (!targets.length) {
+      showToast("选区无待补零规整的纯数字编码", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this.snapshot(`编码左侧补零定长 (${targetWidth}位 / ${targets.length} 格)`);
+    targets.forEach(({ cell, nextVal }) => {
+      cell.value = nextVal;
+      cell.style = { ...(cell.style || {}), format: "text" };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${targets.length} 个编码的 ${targetWidth} 位左侧补零（文本格式防丢失）`, "ok");
+    return { ok: true, updatedCount: targets.length, width: targetWidth, prefix };
+  }
+
+  /** 打开「编码左侧补零定长规整」参数弹窗 */
+  _openPadZerosModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetPadZerosModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetPadZerosModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>编码左侧补零定长规整</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spzClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>数字位宽</label>
+          <select id="spzWidth" class="input-sm">
+            <option value="4" selected>4 位 (0001)</option>
+            <option value="6">6 位 (000001)</option>
+            <option value="8">8 位 (00000001)</option>
+            <option value="10">10 位</option>
+            <option value="12">12 位</option>
+            <option value="custom">自定义位宽…</option>
+          </select>
+          <label id="spzCustLbl" style="display:none;">自定义</label>
+          <input id="spzCust" type="number" min="2" max="24" value="5" class="input-sm" style="display:none;" />
+          <label>可选前缀</label>
+          <input id="spzPre" type="text" class="input-sm" placeholder="可留空，如 EQ- / GD-" />
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="spzCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spzRun">应用补零</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spzClose").onclick = close;
+    mask.querySelector("#spzCancel").onclick = close;
+    const selW = mask.querySelector("#spzWidth");
+    const custLbl = mask.querySelector("#spzCustLbl");
+    const custInp = mask.querySelector("#spzCust");
+    selW.onchange = () => {
+      const isC = selW.value === "custom";
+      custLbl.style.display = isC ? "" : "none";
+      custInp.style.display = isC ? "" : "none";
+    };
+    mask.querySelector("#spzRun").onclick = () => {
+      const w = selW.value === "custom" ? Number(custInp.value || 4) : Number(selW.value);
+      this._padSelectionLeadingZeros(w, { prefix: mask.querySelector("#spzPre").value || "" });
+      close();
+    };
   }
 
   /**

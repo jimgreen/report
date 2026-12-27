@@ -5649,6 +5649,9 @@ export class ScreenDesigner {
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
       { id: "fill_canvas_w", label: "多选顶层组件等宽平分铺满画布宽度", kbd: "", kw: "铺满 平分 等宽 画布", run: () => this.stretchSelectionToCanvasWidth() },
       { id: "fill_canvas_h", label: "多选顶层组件等高平分铺满画布高度", kbd: "", kw: "铺满 平分 等高 纵向 画布", run: () => this.stretchSelectionToCanvasHeight() },
+      { id: "stack_tight_h", label: "多选组件水平零间距无缝紧贴排列", kbd: "", kw: "紧贴 零间距 拼接 水平 堆叠 stack", run: () => this.stackSelectionTightly("horizontal") },
+      { id: "stack_tight_v", label: "多选组件垂直零间距无缝紧贴堆叠", kbd: "", kw: "紧贴 零间距 拼接 垂直 堆叠 stack", run: () => this.stackSelectionTightly("vertical") },
+      { id: "texts_i18n_io", label: "全大屏可翻译文本批量导出 / 回填 JSON", kbd: "", kw: "翻译 文本 多语言 i18n 导出 回填 json linguist", run: () => this.openScreenTextsIoModal() },
       { id: "cleanup_assets", label: "大屏工程瘦身：清理孤立变量、断链联动与空子页", kbd: "", kw: "瘦身 清理 孤立 变量 断链 空页 cleanup", run: () => this.openCleanupAssetsModal() },
       { id: "scale_group", label: "按比例整体缩放多选组合 (0.75× ~ 1.5×)", kbd: "", kw: "缩放 等比 组合 放大 缩小 scale", run: () => this.openScaleSelectionModal() },
       { id: "reset_colors", label: "一键清除硬编码颜色还原当前主题皮肤", kbd: "", kw: "还原 主题 皮肤 清除颜色 reset color", run: () => this.resetInlineColorsToTheme("all") },
@@ -6137,6 +6140,232 @@ export class ScreenDesigner {
         cleanEmptyPages: mask.querySelector("#bcaPages").checked,
       });
       close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QBoxLayout(spacing=0) 理念：将多选同层未锁定组件按水平或垂直方向零间距首尾紧贴拼接（单步撤销）
+   * @param {"horizontal"|"vertical"} axis
+   */
+  stackSelectionTightly(axis = "horizontal") {
+    const isVert = axis === "vertical";
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个未锁定组件再执行零间距紧贴", "info");
+      return { ok: false, count: 0, axis: isVert ? "vertical" : "horizontal", totalSpan: 0 };
+    }
+    const baseParent = list[0].parentId || null;
+    if (list.some((w) => (w.parentId || null) !== baseParent)) {
+      showToast("仅支持同一父级容器内的组件执行无缝紧贴排列", "info");
+      return { ok: false, count: 0, axis: isVert ? "vertical" : "horizontal", totalSpan: 0 };
+    }
+    const sorted = [...list].sort((a, b) =>
+      isVert
+        ? (Number(a.y || 0) - Number(b.y || 0)) || (Number(a.x || 0) - Number(b.x || 0))
+        : (Number(a.x || 0) - Number(b.x || 0)) || (Number(a.y || 0) - Number(b.y || 0))
+    );
+    const anchorX = Math.round(Number(sorted[0].x || 0));
+    const anchorY = Math.round(Number(sorted[0].y || 0));
+    this.snapshot(isVert ? `垂直零间距紧贴 (${sorted.length} 项)` : `水平零间距紧贴 (${sorted.length} 项)`);
+    let cursor = isVert ? anchorY : anchorX;
+    let totalSpan = 0;
+    sorted.forEach((w) => {
+      if (isVert) {
+        w.x = anchorX;
+        w.y = cursor;
+        const hPx = Math.max(16, Math.round(Number(w.h || 40)));
+        cursor += hPx;
+        totalSpan += hPx;
+      } else {
+        w.x = cursor;
+        w.y = anchorY;
+        const wPx = Math.max(16, Math.round(Number(w.w || 120)));
+        cursor += wPx;
+        totalSpan += wPx;
+      }
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${sorted.length} 个组件${isVert ? "垂直" : "水平"}零间距无缝拼接（总跨度 ${totalSpan}px）`, "ok");
+    return { ok: true, count: sorted.length, axis: isVert ? "vertical" : "horizontal", totalSpan };
+  }
+
+  /**
+   * 借鉴 Qt Linguist 本地化工作流：提取全大屏所有子页组件中可翻译展示文案为扁平 JSON 映射
+   */
+  exportScreenTextsMap() {
+    const entries = {};
+    const pages = this.pages || [];
+    const topFields = ["title", "text", "label", "subtitle", "unit", "placeholder", "okText", "cancelText", "confirmText", "badgeText", "emptyText"];
+    const styleFields = ["unit", "label", "text", "prefix", "suffix", "okText", "cancelText", "placeholder"];
+    const isTranslatable = (v) => {
+      if (typeof v !== "string") return false;
+      const s = v.trim();
+      if (!s) return false;
+      // 跳过纯数字、纯公式或纯变量占位符
+      if (/^[+-]?\d+(\.\d+)?%?$/.test(s)) return false;
+      if (/^=/.test(s)) return false;
+      if (/^\{\{[^{}]+\}\}$/.test(s) || /^#\{[^{}]+\}$/.test(s)) return false;
+      return true;
+    };
+    pages.forEach((pg, pIdx) => {
+      if (isTranslatable(pg?.name)) entries[`page[${pIdx}].name`] = pg.name;
+      (pg?.widgets || []).forEach((w) => {
+        if (!w || !w.id) return;
+        topFields.forEach((f) => {
+          if (isTranslatable(w[f])) entries[`w:${w.id}.${f}`] = w[f];
+        });
+        if (w.style && typeof w.style === "object") {
+          styleFields.forEach((sf) => {
+            if (isTranslatable(w.style[sf])) entries[`w:${w.id}.style.${sf}`] = w.style[sf];
+          });
+        }
+      });
+    });
+    return {
+      version: 1,
+      screenId: this.dashboard?.id ?? null,
+      count: Object.keys(entries).length,
+      entries,
+    };
+  }
+
+  /**
+   * 将翻译或修订后的文本映射 JSON 批量回填至全大屏对应子页与组件字段（单步可撤销）
+   */
+  importScreenTextsMap(payload) {
+    if (!this.dashboard?.config) return { ok: false, updatedCount: 0, skippedCount: 0, unknownKeys: [] };
+    let data = payload;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch (err) {
+        showToast(`JSON 解析失败：${err.message || err}`, "error");
+        return { ok: false, updatedCount: 0, skippedCount: 0, unknownKeys: [], error: "invalid_json" };
+      }
+    }
+    const entries = (data && typeof data.entries === "object" && !Array.isArray(data.entries))
+      ? data.entries
+      : (data && typeof data === "object" && !Array.isArray(data) ? data : null);
+    if (!entries) {
+      showToast("未检测到合法的文本映射对象", "warn");
+      return { ok: false, updatedCount: 0, skippedCount: 0, unknownKeys: [], error: "invalid_payload" };
+    }
+
+    const pages = this.pages || [];
+    const widgetMap = new Map();
+    pages.forEach((pg) => (pg?.widgets || []).forEach((w) => { if (w?.id) widgetMap.set(String(w.id), w); }));
+    const allowedTop = new Set(["title", "text", "label", "subtitle", "unit", "placeholder", "okText", "cancelText", "confirmText", "badgeText", "emptyText"]);
+    const allowedStyle = new Set(["unit", "label", "text", "prefix", "suffix", "okText", "cancelText", "placeholder"]);
+
+    const ops = [];
+    const unknownKeys = [];
+    let skippedCount = 0;
+
+    for (const [k, val] of Object.entries(entries)) {
+      if (typeof val !== "string") { skippedCount++; continue; }
+      const pgM = /^page\[(\d+)\]\.name$/.exec(k);
+      if (pgM) {
+        const pg = pages[Number(pgM[1])];
+        if (!pg) { unknownKeys.push(k); continue; }
+        if (pg.name !== val) ops.push(() => { pg.name = val; });
+        else skippedCount++;
+        continue;
+      }
+      const wStyleM = /^w:([^.]+)\.style\.([A-Za-z0-9_]+)$/.exec(k);
+      if (wStyleM) {
+        const w = widgetMap.get(wStyleM[1]);
+        const sf = wStyleM[2];
+        if (!w || !allowedStyle.has(sf)) { unknownKeys.push(k); continue; }
+        const cur = w.style?.[sf];
+        if (cur !== val) ops.push(() => { w.style = { ...(w.style || {}), [sf]: val }; });
+        else skippedCount++;
+        continue;
+      }
+      const wTopM = /^w:([^.]+)\.([A-Za-z0-9_]+)$/.exec(k);
+      if (wTopM) {
+        const w = widgetMap.get(wTopM[1]);
+        const f = wTopM[2];
+        if (!w || !allowedTop.has(f)) { unknownKeys.push(k); continue; }
+        if (w[f] !== val) ops.push(() => { w[f] = val; });
+        else skippedCount++;
+        continue;
+      }
+      unknownKeys.push(k);
+    }
+
+    if (!ops.length) {
+      showToast(unknownKeys.length ? `无有效变更（忽略 ${unknownKeys.length} 个未知键）` : "文本内容与当前大屏完全一致，无需回填", "info");
+      return { ok: true, updatedCount: 0, skippedCount, unknownKeys };
+    }
+    this.snapshot(`批量回填大屏翻译文本 (${ops.length} 处)`);
+    ops.forEach((fn) => fn());
+    this.renderAll?.();
+    showToast(`已回填 ${ops.length} 处文案${unknownKeys.length ? `（跳过 ${unknownKeys.length} 个未知键）` : ""}`, "ok");
+    return { ok: true, updatedCount: ops.length, skippedCount, unknownKeys };
+  }
+
+  /** 打开「全大屏可翻译文本导出 / 回填 JSON」弹窗 */
+  openScreenTextsIoModal() {
+    if (!this.dashboard) return;
+    const exported = this.exportScreenTextsMap();
+    const jsonText = JSON.stringify(exported, null, 2);
+    const old = document.getElementById("biTextsIoModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biTextsIoModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:620px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大屏文案导出 / 批量回填 JSON <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${exported.count} 条)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="btioClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-xs" id="btioCopy">复制 JSON</button>
+            <button type="button" class="btn btn-xs" id="btioDown">下载 .json</button>
+            <label class="btn btn-xs" style="cursor:pointer;">导入 .json 文件<input type="file" id="btioFile" accept=".json,application/json" style="display:none;" /></label>
+          </div>
+          <textarea id="btioArea" class="mono" spellcheck="false" style="width:100%;height:280px;font-size:12px;line-height:1.45;padding:8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);color:var(--text-primary);resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="btioCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btioApply">应用回填 JSON</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const area = mask.querySelector("#btioArea");
+    area.value = jsonText;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#btioClose").onclick = close;
+    mask.querySelector("#btioCancel").onclick = close;
+    mask.querySelector("#btioCopy").onclick = async () => {
+      try { await navigator.clipboard?.writeText(area.value); showToast("已复制大屏文案 JSON", "ok"); }
+      catch { area.select(); document.execCommand?.("copy"); showToast("已复制大屏文案 JSON", "ok"); }
+    };
+    mask.querySelector("#btioDown").onclick = () => {
+      const blob = new Blob([area.value], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `screen_${this.dashboard?.id || "texts"}_i18n.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    mask.querySelector("#btioFile").onchange = (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      const fr = new FileReader();
+      fr.onload = () => { area.value = String(fr.result || ""); };
+      fr.readAsText(f, "utf-8");
+    };
+    mask.querySelector("#btioApply").onclick = () => {
+      const res = this.importScreenTextsMap(area.value);
+      if (res.ok) close();
     };
   }
 
@@ -8961,6 +9190,8 @@ export class ScreenDesigner {
         { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
         { id: "fill_canvas_w", label: "↔ 等宽平分铺满画布宽度" },
         { id: "fill_canvas_h", label: "↕ 等高平分铺满画布高度" },
+        { id: "stack_tight_h", label: "⇥ 水平零间距无缝紧贴" },
+        { id: "stack_tight_v", label: "⤓ 垂直零间距无缝紧贴" },
         { id: "scale_group", label: "⤢ 等比缩放选中组合…" },
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
@@ -9244,6 +9475,10 @@ export class ScreenDesigner {
         this.stretchSelectionToCanvasWidth();
       } else if (act === "fill_canvas_h") {
         this.stretchSelectionToCanvasHeight();
+      } else if (act === "stack_tight_h") {
+        this.stackSelectionTightly("horizontal");
+      } else if (act === "stack_tight_v") {
+        this.stackSelectionTightly("vertical");
       } else if (act === "scale_group") {
         this.openScaleSelectionModal();
       } else if (act === "wrap_dialog") {
