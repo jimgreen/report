@@ -11249,6 +11249,10 @@ export class SheetDesigner {
           this._openNormalizeColModal();
         } else if (cmd === "cloneTemplate") {
           this._cloneSheetAsCleanTemplate();
+        } else if (cmd === "movingAvg") {
+          this._openMovingAvgModal();
+        } else if (cmd === "topBottomN") {
+          this._openTopBottomModal();
         }
       }
     });
@@ -14542,6 +14546,192 @@ export class SheetDesigner {
     this.renderAll?.();
     showToast(`已生成模板表「${name}」（清空 ${clearedCount} 个手填值，保留 ${keptFormulaCount} 个公式/绑定）`, "ok");
     return { ok: true, sheetName: name, clearedCount, keptFormulaCount };
+  }
+
+  /**
+   * 借鉴 Excel 时序趋势平滑：在选中数值列右侧一键生成 N 期移动平均原生公式列 (=ROUND(AVERAGE(...),2))（单步可撤销）
+   */
+  _addMovingAverageColumn(windowSize = 3) {
+    if (!this.sheet) return null;
+    const win = Math.max(2, Math.min(20, Math.round(Number(windowSize || 3))));
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 - r1 + 1 < win) {
+      showToast(`所选行数少于窗口期 ${win}，请扩大选区后再生成移动平均列`, "info");
+      return null;
+    }
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    this.snapshot(`生成 ${win} 期移动平均列`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: `${win}期均线`,
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+
+    let formulaCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      if (r - r1 < win - 1) {
+        cells[`${r},${dstCol}`] = { value: "—", style: { border: true, align: "center", color: "#94A3B8" } };
+      } else {
+        const sRow = r - win + 2; // 1-based
+        const eRow = r + 1;       // 1-based
+        cells[`${r},${dstCol}`] = {
+          value: `=ROUND(AVERAGE(${colL}${sRow}:${colL}${eRow}),2)`,
+          style: { border: true, align: "right" },
+        };
+        formulaCount++;
+      }
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在 ${colToLetters(dstCol)} 列生成 ${formulaCount} 条 ${win} 期移动平均公式`, "ok");
+    return { ok: true, dstCol, windowSize: win, formulaCount };
+  }
+
+  /** 打开 Excel 风格「移动平均平滑列」选择弹窗 */
+  _openMovingAvgModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetMovAvgModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetMovAvgModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成移动平均平滑列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="smaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">窗口期数</label>
+            <select class="ctrl-select" id="smaWin" style="flex:1;">
+              <option value="3">3 期移动平均 (MA3)</option>
+              <option value="5">5 期移动平均 (MA5)</option>
+              <option value="7">7 期移动平均 (MA7)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="smaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="smaRun">在右侧生成</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#smaClose").onclick = close;
+    mask.querySelector("#smaCancel").onclick = close;
+    mask.querySelector("#smaRun").onclick = () => {
+      this._addMovingAverageColumn(Number(mask.querySelector("#smaWin").value));
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 条件格式「项目选取规则」：一键标亮选区 Top-N 最大值或 Bottom-N 最小值并附名次批注（导出 .xlsx 同步生效，单步撤销）
+   * @param {"top"|"bottom"} kind
+   * @param {number} n
+   */
+  _highlightTopBottomN(kind = "top", n = 3) {
+    if (!this.sheet) return null;
+    const mode = kind === "bottom" ? "bottom" : "top";
+    const limit = Math.max(1, Math.min(50, Math.round(Number(n || 3))));
+    const { r1, c1, r2, c2 } = this.normSel;
+    const samples = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        const num = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+        if (Number.isFinite(num)) samples.push({ r, c, val: num });
+      }
+    }
+    if (!samples.length) {
+      showToast("当前选区无有效数值可供极值标亮", "info");
+      return { ok: false, kind: mode, count: 0, cells: [] };
+    }
+    samples.sort((a, b) => (mode === "top" ? b.val - a.val : a.val - b.val) || a.r - b.r || a.c - b.c);
+    const picked = samples.slice(0, Math.min(limit, samples.length));
+
+    this.snapshot(`${mode === "top" ? "标亮前" : "标亮后"} ${picked.length} 项极值`);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    picked.forEach(({ r, c, val }, idx) => {
+      const k = `${r},${c}`;
+      const prev = cells[k] || { value: val };
+      cells[k] = {
+        ...prev,
+        style: {
+          ...(prev.style || {}),
+          bg: mode === "top" ? "#DCFCE7" : "#FEE2E2",
+          color: mode === "top" ? "#15803D" : "#B91C1C",
+          bold: true,
+        },
+        comment: `${mode === "top" ? "Top" : "Bottom"} #${idx + 1}: ${val}`,
+      };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已标亮选区${mode === "top" ? "最大前" : "最小后"} ${picked.length} 项极值`, "ok");
+    return { ok: true, kind: mode, count: picked.length, cells: picked.map((p) => `${colToLetters(p.c)}${p.r + 1}`) };
+  }
+
+  /** 打开 Excel 风格「Top-N / Bottom-N 极值高亮」选择弹窗 */
+  _openTopBottomModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetTopBotModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTopBotModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>突出显示 Top-N / Bottom-N 极值</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">极值方向</label>
+            <select class="ctrl-select" id="stbKind" style="flex:1;">
+              <option value="top">最大值前 N 项（淡绿标亮）</option>
+              <option value="bottom">最小值后 N 项（淡红标亮）</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">高亮项数</label>
+            <select class="ctrl-select" id="stbN" style="flex:1;">
+              <option value="1">Top / Bottom 1</option>
+              <option value="3" selected>Top / Bottom 3</option>
+              <option value="5">Top / Bottom 5</option>
+              <option value="10">Top / Bottom 10</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stbRun">立即标亮</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stbClose").onclick = close;
+    mask.querySelector("#stbCancel").onclick = close;
+    mask.querySelector("#stbRun").onclick = () => {
+      this._highlightTopBottomN(mask.querySelector("#stbKind").value, Number(mask.querySelector("#stbN").value));
+      close();
+    };
   }
 
   /**

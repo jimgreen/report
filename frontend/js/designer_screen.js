@@ -932,6 +932,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "swap_two") this.swapSelectedWidgets();
         else if (mAct.dataset.biMact === "form_layout") this.arrangeAsFormLayout();
         else if (mAct.dataset.biMact === "sync_style") this.syncStyleFromPrimary();
+        else if (mAct.dataset.biMact === "grid_arrange") this.openGridArrangeModal();
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
@@ -953,6 +954,7 @@ export class ScreenDesigner {
     document.getElementById("btnBiLayoutAudit")?.addEventListener("click", () => this.openLayoutAuditModal());
     document.getElementById("btnBiFontScale")?.addEventListener("click", () => this.openGlobalFontScaleModal());
     document.getElementById("btnBiLockBg")?.addEventListener("click", () => this.lockBackgroundWidgets());
+    document.getElementById("btnBiGenNav")?.addEventListener("click", () => this.openGeneratePageNavModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -4910,6 +4912,239 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Figma / Qt 卡片网格排版：无需套入容器，将多选同层未锁定组件按 N 列 + 固定间距整齐排布为自由画布宫格（单步可撤销）
+   */
+  arrangeSelectionAsGrid(opts = {}) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个未锁定组件再执行宫格排布", "info");
+      return { ok: false, count: 0, rows: 0, cols: 0 };
+    }
+    const baseParent = list[0].parentId || null;
+    if (list.some((w) => (w.parentId || null) !== baseParent)) {
+      showToast("宫格排布仅支持同一父容器（或同一画布层级）内的组件", "warn");
+      return { ok: false, count: 0, rows: 0, cols: 0 };
+    }
+    const cols = Math.max(1, Math.min(list.length, Math.round(Number(opts.cols || Math.min(3, list.length)))));
+    const gapX = Math.max(0, Number(opts.gapX ?? 16));
+    const gapY = Math.max(0, Number(opts.gapY ?? 16));
+    const sameSize = opts.sameSize !== false;
+
+    const sorted = [...list].sort((a, b) => (Math.abs((a.y || 0) - (b.y || 0)) > 16 ? (a.y || 0) - (b.y || 0) : (a.x || 0) - (b.x || 0)));
+    const originX = Math.min(...sorted.map((w) => Number(w.x || 0)));
+    const originY = Math.min(...sorted.map((w) => Number(w.y || 0)));
+    const primary = sorted.find((w) => w.id === this.selectedId) || sorted[0];
+    const cellW = sameSize ? Math.max(40, Math.round(Number(primary.w || 200))) : Math.max(...sorted.map((w) => Number(w.w || 200)));
+    const cellH = sameSize ? Math.max(24, Math.round(Number(primary.h || 120))) : Math.max(...sorted.map((w) => Number(w.h || 120)));
+
+    this.snapshot(`宫格排布 ${sorted.length} 个组件 (${cols} 列)`);
+    sorted.forEach((w, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      w.x = Math.round(originX + c * (cellW + gapX));
+      w.y = Math.round(originY + r * (cellH + gapY));
+      if (sameSize) {
+        w.w = cellW;
+        w.h = cellH;
+      }
+      this._patchWidgetGeomDom?.(w);
+    });
+    const rows = Math.ceil(sorted.length / cols);
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已按 ${rows} 行 × ${cols} 列宫格整齐排布 ${sorted.length} 个组件`, "ok");
+    return { ok: true, count: sorted.length, rows, cols };
+  }
+
+  /** 打开「自由画布宫格排布」紧凑配置弹窗 */
+  openGridArrangeModal() {
+    const cnt = this.multiSelected ? this.multiSelected.size : 0;
+    if (cnt < 2) {
+      showToast("请先多选至少 2 个组件再执行宫格排布", "info");
+      return;
+    }
+    const old = document.getElementById("biGridArrangeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biGridArrangeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>自由画布宫格排布 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${cnt} 项)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bgaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">每行列数</label>
+            <select class="ctrl-select" id="bgaCols" style="flex:1;">
+              <option value="2" ${cnt <= 4 ? "selected" : ""}>2 列</option>
+              <option value="3" ${cnt > 4 && cnt <= 9 ? "selected" : ""}>3 列</option>
+              <option value="4" ${cnt > 9 ? "selected" : ""}>4 列</option>
+              <option value="5">5 列</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">行列间距</label>
+            <input type="number" class="ctrl-input mono" id="bgaGapX" value="16" min="0" max="120" style="width:76px;" title="水平间距(px)" />
+            <span style="color:var(--text-tertiary);">×</span>
+            <input type="number" class="ctrl-input mono" id="bgaGapY" value="16" min="0" max="120" style="width:76px;" title="垂直间距(px)" />
+            <span style="color:var(--text-tertiary);">px</span>
+          </div>
+          <div style="padding-left:76px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="bgaSame" checked />统一对齐为主选组件宽高</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bgaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bgaRun">立即排布</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bgaClose").onclick = close;
+    mask.querySelector("#bgaCancel").onclick = close;
+    mask.querySelector("#bgaRun").onclick = () => {
+      this.arrangeSelectionAsGrid({
+        cols: Number(mask.querySelector("#bgaCols").value),
+        gapX: Number(mask.querySelector("#bgaGapX").value),
+        gapY: Number(mask.querySelector("#bgaGapY").value),
+        sameSize: mask.querySelector("#bgaSame").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 多页工作台脚手架：一键依据全大屏子页列表生成顶部导航按钮组，并自动写入 switch_page 信号-槽联动（单步可撤销）
+   */
+  generatePageNavButtons(opts = {}) {
+    const pages = this.pages || [];
+    if (pages.length < 2) {
+      showToast("当前大屏少于 2 个子页，无需生成多页导航条", "info");
+      return { ok: false, createdButtons: 0, createdIx: 0, pagesTouched: 0 };
+    }
+    const syncAllPages = Boolean(opts.syncAllPages);
+    const btnW = Math.max(72, Math.round(Number(opts.btnWidth || 116)));
+    const btnH = Math.max(28, Math.round(Number(opts.btnHeight || 34)));
+    const gap = Math.max(4, Math.round(Number(opts.gap ?? 10)));
+    const startX = Math.round(Number(opts.startX ?? 20));
+    const startY = Math.round(Number(opts.startY ?? 12));
+
+    this.snapshot(`一键生成多页导航按钮条 (${pages.length} 页)`);
+    this.dashboard.config.interactions = Array.isArray(this.dashboard.config.interactions)
+      ? this.dashboard.config.interactions
+      : [];
+    const ixList = this.dashboard.config.interactions;
+    const targetPageIndices = syncAllPages
+      ? pages.map((_, i) => i)
+      : [this.activePageIdx || 0];
+
+    const ts = Date.now().toString(36);
+    let createdButtons = 0;
+    let createdIx = 0;
+    targetPageIndices.forEach((hostIdx) => {
+      const hostPg = pages[hostIdx];
+      if (!hostPg) return;
+      hostPg.widgets = Array.isArray(hostPg.widgets) ? hostPg.widgets : [];
+      let maxZ = Math.max(10, ...hostPg.widgets.map((x) => Number(x.zIndex || 1)));
+      pages.forEach((targetPg, tIdx) => {
+        const wid = `w_nav_${ts}_p${hostIdx}_to${tIdx}`;
+        const isCurrent = hostIdx === tIdx;
+        const pLabel = targetPg.name || `第 ${tIdx + 1} 页`;
+        hostPg.widgets.push({
+          id: wid,
+          type: "ctrl_button",
+          title: pLabel,
+          objectName: `btnNav_p${hostIdx + 1}_to${tIdx + 1}`,
+          x: startX + tIdx * (btnW + gap),
+          y: startY,
+          w: btnW,
+          h: btnH,
+          zIndex: ++maxZ,
+          style: {
+            label: pLabel,
+            bg: isCurrent ? "#2563EB" : "#1E293B",
+            color: "#F8FAFC",
+            borderRadius: 6,
+            fontSize: 13,
+          },
+        });
+        createdButtons++;
+        ixList.push({
+          id: `ix_nav_${ts}_p${hostIdx}_to${tIdx}`,
+          sourceId: wid,
+          signal: "click",
+          slot: "switch_page",
+          targetId: "__page__",
+          params: { pageIndex: tIdx },
+        });
+        createdIx++;
+      });
+    });
+
+    this.renderAll?.();
+    showToast(`已生成 ${createdButtons} 个导航按钮并自动绑定 ${createdIx} 条切页联动`, "ok");
+    return { ok: true, createdButtons, createdIx, pagesTouched: targetPageIndices.length };
+  }
+
+  /** 打开「一键生成多页导航条」紧凑弹窗 */
+  openGeneratePageNavModal() {
+    const pages = this.pages || [];
+    if (pages.length < 2) {
+      showToast("当前大屏少于 2 个子页，请先新建子页再生成导航条", "info");
+      return;
+    }
+    const old = document.getElementById("biGenNavModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biGenNavModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>一键生成子页导航按钮条 <span class="mono" style="font-size:11.5px;color:var(--text-tertiary);">(${pages.length} 页)</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bgnClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">投放范围</label>
+            <select class="ctrl-select" id="bgnScope" style="flex:1;">
+              <option value="all">同步投放至全部 ${pages.length} 个子页顶部</option>
+              <option value="cur">仅投放至当前子页顶部</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">按钮宽×高</label>
+            <input type="number" class="ctrl-input mono" id="bgnW" value="116" min="72" max="260" style="width:76px;" />
+            <span style="color:var(--text-tertiary);">×</span>
+            <input type="number" class="ctrl-input mono" id="bgnH" value="34" min="28" max="64" style="width:76px;" />
+            <span style="color:var(--text-tertiary);">px</span>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bgnCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bgnRun">生成并绑定切页</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bgnClose").onclick = close;
+    mask.querySelector("#bgnCancel").onclick = close;
+    mask.querySelector("#bgnRun").onclick = () => {
+      this.generatePageNavButtons({
+        syncAllPages: mask.querySelector("#bgnScope").value === "all",
+        btnWidth: Number(mask.querySelector("#bgnW").value),
+        btnHeight: Number(mask.querySelector("#bgnH").value),
+      });
+      close();
+    };
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -7724,6 +7959,7 @@ export class ScreenDesigner {
       ...(this.multiSelected && this.multiSelected.size === 2 ? [{ id: "swap_two", label: "⇄ 互换两选中组件位置" }] : []),
       ...(this.multiSelected && this.multiSelected.size >= 2 ? [
         { id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" },
+        { id: "grid_arrange", label: "⊞ 自由画布宫格排布…" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
       ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
@@ -7996,6 +8232,8 @@ export class ScreenDesigner {
         this.swapSelectedWidgets();
       } else if (act === "form_layout") {
         this.arrangeAsFormLayout();
+      } else if (act === "grid_arrange") {
+        this.openGridArrangeModal();
       } else if (act === "sync_style") {
         this.syncStyleFromPrimary();
       } else if (act === "group") {

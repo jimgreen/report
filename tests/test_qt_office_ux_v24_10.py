@@ -3393,3 +3393,207 @@ console.log("ROUND18_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "指标" in xml_s and "123" in xml_s
+
+
+def test_round19_qt_grid_pagenav_sheet_ma_topn_and_doc_units_csv_e2e():
+    """第 19 轮全栈真运行态与真导出测试：Qt 自由宫格排布与自动子页导航条、Excel 移动平均与 Top-N 极值真 .xlsx 导出、Word 工程单位校准与静态表 CSV 导出"""
+    import io
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-bi-mact="grid_arrange"' in html and 'id="btnBiGenNav"' in html
+    assert 'data-rrib-cmd="movingAvg"' in html and 'data-rrib-cmd="topBottomN"' in html
+    assert 'data-rib-cmd="normalizeUnits"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 自由画布宫格排布 (2列) + 一键生成全屏子页导航按钮条（含 switch_page 联动）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 19,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [],
+    pages: [
+      {
+        name: "总控页",
+        widgets: [
+          { id: "c1", type: "kpi", title: "卡1", x: 30, y: 80, w: 200, h: 100, style: {} },
+          { id: "c2", type: "kpi", title: "卡2", x: 310, y: 85, w: 180, h: 90, style: {} },
+          { id: "c3", type: "kpi", title: "卡3", x: 50, y: 240, w: 190, h: 95, style: {} },
+          { id: "c4", type: "kpi", title: "卡4", x: 320, y: 230, w: 210, h: 110, style: {} },
+        ],
+      },
+      { name: "详情页", widgets: [] },
+      { name: "告警页", widgets: [] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "c1";
+scr.multiSelected = new Set(["c1", "c2", "c3", "c4"]);
+const ga = scr.arrangeSelectionAsGrid({ cols: 2, gapX: 20, gapY: 16, sameSize: true });
+assert.equal(ga.ok, true);
+assert.equal(ga.rows, 2);
+assert.equal(ga.cols, 2);
+const c2 = scr.widgets.find((x) => x.id === "c2");
+const c3 = scr.widgets.find((x) => x.id === "c3");
+const c4 = scr.widgets.find((x) => x.id === "c4");
+assert.equal(c2.x, 30 + 200 + 20);
+assert.equal(c2.y, 80);
+assert.equal(c2.w, 200);
+assert.equal(c3.x, 30);
+assert.equal(c3.y, 80 + 100 + 16);
+assert.equal(c4.x, 250);
+assert.equal(c4.y, 196);
+
+// 一键生成全屏 3 个子页导航按钮条（3页×3按钮 = 9 按钮 + 9 条 switch_page 联动）
+const nav = scr.generatePageNavButtons({ syncAllPages: true, btnWidth: 120, btnHeight: 34, gap: 10 });
+assert.equal(nav.ok, true);
+assert.equal(nav.createdButtons, 9);
+assert.equal(nav.createdIx, 9);
+assert.equal(nav.pagesTouched, 3);
+assert.equal(scr.pages[1].widgets.length, 3);
+assert.equal(scr.dashboard.config.interactions.filter((ix) => ix.slot === "switch_page").length, 9);
+
+// 2. Excel 3期移动平均公式列 + Top-2 极值标亮
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 19,
+  config: {
+    sheets: [{
+      name: "时序负荷",
+      rows: 7,
+      cols: 6,
+      cells: {
+        "0,0": { value: "时段" }, "0,1": { value: "负荷" },
+        "1,0": { value: "T1" },   "1,1": { value: 100 },
+        "2,0": { value: "T2" },   "2,1": { value: 200 },
+        "3,0": { value: "T3" },   "3,1": { value: 300 },
+        "4,0": { value: "T4" },   "4,1": { value: 400 },
+        "5,0": { value: "T5" },   "5,1": { value: 150 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 5, c2: 1 };
+const topRes = rpt._highlightTopBottomN("top", 2);
+assert.equal(topRes.ok, true);
+assert.deepEqual(topRes.cells, ["B5", "B4"]); // 400(B5), 300(B4)
+assert.equal(rpt.sheet.cells["4,1"].style.bg, "#DCFCE7");
+assert.ok(rpt.sheet.cells["4,1"].comment.includes("Top #1"));
+
+const ma = rpt._addMovingAverageColumn(3);
+assert.equal(ma.ok, true);
+assert.equal(ma.dstCol, 2);
+assert.equal(ma.formulaCount, 3);
+assert.equal(rpt.sheet.cells["1,2"].value, "—");
+assert.equal(rpt.sheet.cells["3,2"].value, "=ROUND(AVERAGE(B2:B4),2)");
+assert.equal(rpt.sheet.cells["5,2"].value, "=ROUND(AVERAGE(B4:B6),2)");
+
+// 3. Word 工程物理单位大小写校准 + 静态表格 RFC4180 CSV 导出构建
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "p1", type: "paragraph", text: "装机 120mw，母线 220 kv，日发电 1500kwh，频率 50hz，面积 320m2，动态 #{ds.val_kw}。" },
+    {
+      id: "t1", type: "table", title: "机组参数",
+      staticGrid: {
+        rows: 2, cols: 2,
+        cells: {
+          "0,0": { display: "设备名称" }, "0,1": { display: "容量(mva)" },
+          "1,0": { display: '1#主变, "A区"' }, "1,1": { display: "180mva" },
+        },
+      },
+    },
+  ],
+};
+const nu = doc._normalizeEngineeringUnits();
+assert.equal(nu.replacedUnits, 7); // 5 in p1 + 2 in table
+assert.equal(doc.config.blocks[0].text, "装机 120MW，母线 220 kV，日发电 1500kWh，频率 50Hz，面积 320m²，动态 #{ds.val_kw}。");
+assert.equal(doc.config.blocks[1].staticGrid.cells["0,1"].display, "容量(MVA)");
+assert.equal(doc.config.blocks[1].staticGrid.cells["1,1"].display, "180MVA");
+
+const csvOut = doc._buildStaticTableCsv("t1");
+assert.equal(csvOut.rows, 2);
+assert.equal(csvOut.cols, 2);
+assert.equal(csvOut.csv, '设备名称,容量(MVA)\r\n"1#主变, ""A区""' + '",180MVA');
+
+console.log("ROUND19_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-19 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND19_NODE_PASS" in res.stdout
+
+    # 4. 后端真 .xlsx 导出验证：移动平均公式求值 + Top-N 批注与高亮底色
+    r_out = render_report({
+        "sheets": [{
+            "name": "时序",
+            "rows": 5, "cols": 3,
+            "cells": {
+                "0,0": {"value": "时段"}, "0,1": {"value": "负荷"}, "0,2": {"value": "3期均线"},
+                "1,0": {"value": "T1"}, "1,1": {"value": 100}, "1,2": {"value": "—"},
+                "2,0": {"value": "T2"}, "2,1": {"value": 200}, "2,2": {"value": "—"},
+                "3,0": {"value": "T3"}, "3,1": {"value": 300, "style": {"bg": "#DCFCE7"}, "comment": "Top #2: 300"}, "3,2": {"value": "=ROUND(AVERAGE(B2:B4),2)"},
+                "4,0": {"value": "T4"}, "4,1": {"value": 400, "style": {"bg": "#DCFCE7"}, "comment": "Top #1: 400"}, "4,2": {"value": "=ROUND(AVERAGE(B3:B5),2)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert float(ws["C4"].value) == 200.0
+    assert float(ws["C5"].value) == 300.0
+    assert ws["B5"].comment is not None and "Top #1: 400" in ws["B5"].comment.text

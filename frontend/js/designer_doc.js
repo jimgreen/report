@@ -3294,6 +3294,7 @@ export class DocDesigner {
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         item("insertTotalRow", "∑ 插入表尾汇总行"),
         item("dedupTableRows", "⊟ 删除表格重复行"),
+        item("exportTableCsv", "📤 导出此表为 CSV"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3346,6 +3347,7 @@ export class DocDesigner {
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         item("insertTotalRow", "∑ 插入表尾汇总行"),
         item("dedupTableRows", "⊟ 删除表格重复行"),
+        item("exportTableCsv", "📤 导出此表为 CSV"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3396,6 +3398,7 @@ export class DocDesigner {
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
         item("insertTotalRow", "∑ 插入表尾汇总行"),
         item("dedupTableRows", "⊟ 删除表格重复行"),
+        item("exportTableCsv", "📤 导出此表为 CSV"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4680,6 +4683,9 @@ export class DocDesigner {
     } else if (act === "dedupTableRows") {
       const res = this._deduplicateStaticTableRows(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
+    } else if (act === "exportTableCsv") {
+      this._exportStaticTableCsv(bid);
+      return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -8321,6 +8327,7 @@ export class DocDesigner {
         else if (cmd === "batchHighlight") this._openBatchHighlightModal();
         else if (cmd === "normalizeDates") this._openNormalizeDatesModal();
         else if (cmd === "batchTableStyle") this._openBatchTableStyleModal();
+        else if (cmd === "normalizeUnits") this._normalizeEngineeringUnits();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18870,6 +18877,144 @@ export class DocDesigner {
       this._batchStyleAllStaticTables(mask.querySelector("#dbtsKey").value);
       close();
     };
+  }
+
+  /**
+   * 借鉴专业工程报告校稿规范：一键校准全文正文、标题及静态表中的 SI 物理单位大小写
+   * （如 100kw -> 100kW、(kwh) -> (kWh)、50hz -> 50Hz、200m2 -> 200m²），严格保护 #{...} 与普通英文单词（单步撤销）
+   */
+  _normalizeEngineeringUnits() {
+    if (this.locked) { showToast("当前文档已锁定，无法校准单位", "warn"); return { changedBlocks: 0, replacedUnits: 0 }; }
+    if (!this.config) return { changedBlocks: 0, replacedUnits: 0 };
+
+    const unitMap = {
+      kwh: "kWh", mwh: "MWh", gwh: "GWh",
+      kva: "kVA", mva: "MVA", kvar: "kVar", mvar: "MVar",
+      ghz: "GHz", mhz: "MHz", khz: "kHz", hz: "Hz",
+      kw: "kW", mw: "MW", gw: "GW", kv: "kV",
+      m2: "m²", m3: "m³",
+    };
+    const unitPat = "kwh|mwh|gwh|kva|mva|kvar|mvar|ghz|mhz|khz|hz|kw|mw|gw|kv|m2|m3";
+    // 仅匹配紧跟数字（可含单空格）或位于括号内的单位，防止误改普通英文词
+    const afterNumRe = new RegExp(`(\\d\\s*)(${unitPat})(?![A-Za-z0-9_])`, "gi");
+    const inParenRe = new RegExp(`([（(]\\s*)(${unitPat})(\\s*[）)])`, "gi");
+    const protectRe = /(#\{[^{}]+\}|https?:\/\/[^\s]+)/g;
+
+    const fixStr = (s) => {
+      let cnt = 0;
+      const out = String(s || "").split(protectRe).map((seg) => {
+        if (!seg || (seg.startsWith("#{") && seg.endsWith("}")) || /^https?:\/\//i.test(seg)) return seg;
+        let cur = seg.replace(afterNumRe, (full, pre, u) => {
+          const std = unitMap[u.toLowerCase()];
+          if (std && std !== u) { cnt++; return `${pre}${std}`; }
+          return full;
+        });
+        cur = cur.replace(inParenRe, (full, p1, u, p2) => {
+          const std = unitMap[u.toLowerCase()];
+          if (std && std !== u) { cnt++; return `${p1}${std}${p2}`; }
+          return full;
+        });
+        return cur;
+      }).join("");
+      return { out, cnt };
+    };
+
+    const blockOps = [];
+    const cellOps = [];
+    let replacedUnits = 0;
+    (this.config.blocks || []).forEach((b) => {
+      if (!b) return;
+      if (TEXT_FLOW_TYPES.has(b.type) && b.text) {
+        const { out, cnt } = fixStr(b.text);
+        if (cnt > 0 && out !== b.text) {
+          replacedUnits += cnt;
+          blockOps.push({ blk: b, out });
+        }
+      } else if (b.type === "table" && b.staticGrid?.cells) {
+        let tblHit = false;
+        Object.entries(b.staticGrid.cells).forEach(([k, cell]) => {
+          if (!cell || typeof cell.display !== "string" || !cell.display) return;
+          const { out, cnt } = fixStr(cell.display);
+          if (cnt > 0 && out !== cell.display) {
+            replacedUnits += cnt;
+            cellOps.push({ cell, out });
+            tblHit = true;
+          }
+        });
+        if (tblHit) blockOps.push({ blk: b, isTable: true });
+      }
+    });
+
+    if (!replacedUnits) {
+      showToast("全文工程物理单位已符合 SI 标准规范", "info");
+      return { changedBlocks: 0, replacedUnits: 0 };
+    }
+    this._pushUndo?.(`工程单位大小写校准 (${replacedUnits} 处)`);
+    blockOps.forEach((op) => {
+      if (!op.isTable) {
+        op.blk.text = op.out;
+        delete op.blk.html;
+      }
+    });
+    cellOps.forEach(({ cell, out }) => {
+      cell.display = out;
+      if (!cell.formula) cell.value = out;
+      delete cell.html;
+    });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已校准 ${replacedUnits} 处工程物理单位拼写（覆盖 ${blockOps.length} 个区块）`, "ok");
+    return { changedBlocks: blockOps.length, replacedUnits };
+  }
+
+  /** 将指定静态表格按 RFC 4180 序列化为标准 CSV 字符串 */
+  _buildStaticTableCsv(bid) {
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return null;
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 1 || cols < 1) return null;
+    const csvEsc = (v) => {
+      const s = String(v ?? "");
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [];
+    for (let r = 0; r < rows; r++) {
+      const rowVals = [];
+      for (let c = 0; c < cols; c++) {
+        const cell = g.cells[`${r},${c}`];
+        rowVals.push(csvEsc(cell?.display ?? cell?.value ?? ""));
+      }
+      lines.push(rowVals.join(","));
+    }
+    return {
+      title: String(blk.title || blk.caption || "静态表格").trim(),
+      rows,
+      cols,
+      csv: lines.join("\r\n"),
+    };
+  }
+
+  /** 一键将指定静态表格导出下载为 UTF-8 BOM 标准 .csv 文件（Excel 打开零乱码） */
+  _exportStaticTableCsv(bid) {
+    const built = this._buildStaticTableCsv(bid);
+    if (!built) {
+      showToast("当前表格无有效数据可导出", "info");
+      return false;
+    }
+    const safeName = built.title.replace(/[\\/:*?"<>|]/g, "_") || "table";
+    const blob = new Blob([`\uFEFF${built.csv}`], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeName}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`已导出「${safeName}.csv」（${built.rows} 行 × ${built.cols} 列）`, "ok");
+    return true;
   }
 
   /**

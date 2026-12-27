@@ -751,6 +751,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="cloneTemplate" title="复制当前表为复用模板表：保留表头、公式、合并格与样式，仅清空手填静态数据">克隆模板表</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="movingAvg" title="在选中数值列右侧一键生成 3/5/7 期移动平均动态公式列">移动平均</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="topBottomN" title="一键高亮标出选区前 N 项最大值或后 N 项最小值并附带名次批注">极值TopN</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1123,6 +1127,7 @@
               <button type="button" class="rib-sm-btn" data-bi-mact="bulk_table" title="在紧凑表格中一屏批量修改选中组件坐标、尺寸、对象名与变量">批量表</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="form_layout" title="按 Qt QFormLayout 规范一键排布左标签右输入双列表单">表单对齐</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="sync_style" title="以主选组件为母版一键批量同步背景/边框/圆角/字体色等外观样式">同步样式</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="grid_arrange" title="无需套入容器，将多选组件按指定列数与间距整齐排布为画布宫格">宫格排布</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="copy_to_page" title="复制选中组件到其他子页" style="display:none;">复制到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="move_to_page" title="移动选中组件到其他子页（保留原ID与联动）" style="display:none;">移动到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="clone_all_pages" title="将选中母版组件按原坐标一键同步克隆到其余全部子页" style="display:none;">同步全部页</button>
@@ -1159,6 +1164,7 @@
               <button type="button" class="btn btn-xs" id="btnBiLayoutAudit" title="全大屏组件越界与重叠几何体检（支持一键收回安全区）" style="height:20px;padding:0 4px;">⬚</button>
               <button type="button" class="btn btn-xs" id="btnBiFontScale" title="全大屏或当前子页组件字号一键整体放大/缩小" style="height:20px;padding:0 4px;font-weight:700;">A±</button>
               <button type="button" class="btn btn-xs" id="btnBiLockBg" title="一键锁定当前页背景图、装饰框、标题与顶层容器底座防误拖" style="height:20px;padding:0 4px;">🔒</button>
+              <button type="button" class="btn btn-xs" id="btnBiGenNav" title="依据全大屏子页一键生成顶部导航按钮条并自动绑定 switch_page 联动" style="height:20px;padding:0 4px;">🧭</button>
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1709,6 +1715,10 @@
                     <button type="button" class="rib-sm-btn" data-rib-cmd="normalizeDates" title="一键将全文混杂的日期统一规整为 2026年01月05日 或 2026-01-05">日期规范</button>
                     <button type="button" class="rib-sm-btn" data-rib-cmd="batchTableStyle" title="一键将全文全部静态表格统一套用三线表/斑马纹/标准网格风格">全表样式</button>
                   </div>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="normalizeUnits" title="一键校准全文与表格中 kw/mw/kv/kwh/hz/m2 等工程物理单位大小写">
+                    <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+                    <span>单位规范</span>
+                  </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>
                     <span>版本比较</span>
