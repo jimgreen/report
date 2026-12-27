@@ -959,6 +959,7 @@ export class ScreenDesigner {
     document.getElementById("btnBiGenNav")?.addEventListener("click", () => this.openGeneratePageNavModal());
     document.getElementById("btnBiRecolor")?.addEventListener("click", () => this.openBatchRecolorModal());
     document.getElementById("btnBiExportSpec")?.addEventListener("click", () => this.openScreenSpecModal());
+    document.getElementById("btnBiCmdPalette")?.addEventListener("click", () => this.openScreenActionPalette());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -1351,6 +1352,9 @@ export class ScreenDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") {
         e.preventDefault();
         this.openWidgetLocatorModal();
+      } else if (((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") || (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "q")) {
+        e.preventDefault();
+        this.openScreenActionPalette();
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "h") {
         e.preventDefault();
         this.openScreenFindReplaceModal();
@@ -5596,6 +5600,129 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴专业排版与 Qt 视图比例：保持当前宽度不变，一键将选中组件高度规整为 16:9 / 4:3 / 1:1 标准画幅比例（单步可撤销）
+   * @param {"16:9"|"4:3"|"1:1"} ratioKey
+   */
+  applyAspectRatioToSelection(ratioKey = "16:9") {
+    const ratioMap = { "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1 };
+    const ratio = ratioMap[ratioKey] || (16 / 9);
+    const key = ratioMap[ratioKey] ? ratioKey : "16:9";
+    const rawIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const list = (this.widgets || []).filter((w) => rawIds.includes(w.id) && !w.locked);
+    if (!list.length) {
+      showToast("请先选中未锁定组件再规整比例", "info");
+      return { ok: false, count: 0, ratioKey: key };
+    }
+    this.snapshot(`规整组件比例 (${key}, ${list.length} 项)`);
+    list.forEach((w) => {
+      const curW = Math.max(40, Math.round(Number(w.w || 240)));
+      w.h = Math.max(24, Math.round(curW / ratio));
+      this._patchWidgetGeomDom?.(w);
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${list.length} 个组件规整为 ${key} 标准比例`, "ok");
+    return { ok: true, count: list.length, ratioKey: key };
+  }
+
+  /** 返回 Qt 大屏设计器全部可搜索生产力命令目录（驱动 Ctrl+Shift+P / Alt+Q 命令面板） */
+  getScreenActionCatalog() {
+    return [
+      { id: "find_replace", label: "全大屏跨子页查找与批量替换", kbd: "Ctrl+H", kw: "查找 替换 文本 find replace", run: () => this.openScreenFindReplaceModal() },
+      { id: "locator", label: "跨页 / 跨弹窗快速定位对象", kbd: "Ctrl+Shift+O", kw: "定位 搜索 组件 locator", run: () => this.openWidgetLocatorModal() },
+      { id: "var_audit", label: "双作用域内存变量读写追踪与孤立体检", kbd: "", kw: "变量 vars 内存 追踪 体检", run: () => this.openVarsUsageModal() },
+      { id: "layout_audit", label: "全大屏组件越界与重叠几何体检", kbd: "", kw: "越界 重叠 几何 体检 audit", run: () => this.openLayoutAuditModal() },
+      { id: "bulk_table", label: "批量组件属性表格编辑器", kbd: "", kw: "批量 属性 表格 坐标 宽高", run: () => this.openBulkPropertyTableModal(false) },
+      { id: "font_scale", label: "全大屏字号一键整体放大 / 缩小", kbd: "", kw: "字号 字体 放大 缩小 font", run: () => this.openGlobalFontScaleModal() },
+      { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
+      { id: "gen_nav", label: "一键生成多子页顶部导航按钮条", kbd: "", kw: "导航 子页 按钮 switch_page", run: () => this.openGeneratePageNavModal() },
+      { id: "wrap_dialog", label: "封装选中组件为标准确认/取消弹窗", kbd: "", kw: "弹窗 对话框 dialog 封装", run: () => this.openWrapDialogModal() },
+      { id: "export_spec", label: "生成大屏工程交付说明书 (Markdown)", kbd: "", kw: "说明书 文档 导出 markdown spec", run: () => this.openScreenSpecModal() },
+      { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
+      { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
+      { id: "fill_canvas_w", label: "多选顶层组件等宽平分铺满画布宽度", kbd: "", kw: "铺满 平分 等宽 画布", run: () => this.stretchSelectionToCanvasWidth() },
+      { id: "sync_style", label: "以主选组件为母版同步外观样式", kbd: "", kw: "同步 样式 外观 样式刷", run: () => this.syncStyleFromPrimary() },
+      { id: "auto_tab", label: "按视觉顺序自动重排全页 Tab 焦点序", kbd: "", kw: "焦点 tab 顺序 输入框", run: () => { const n = this.autoAssignTabOrder(); showToast(n ? `已重排 ${n} 项 Tab 焦点序` : "暂无可聚焦控件", n ? "ok" : "info"); } },
+      { id: "auto_objname", label: "批量按 Qt 规范分配 objectName", kbd: "", kw: "对象名 objectName 命名", run: () => { const n = this.autoAssignObjectNames(); showToast(n ? `已规范 ${n} 个对象名` : "全部已规范", n ? "ok" : "info"); } },
+      { id: "lock_bg", label: "一键锁定背景图、装饰框与顶层容器底座", kbd: "", kw: "锁定 背景 装饰 防误拖", run: () => this.lockBackgroundWidgets() },
+      { id: "unlock_all", label: "一键解除本页全部组件锁定", kbd: "", kw: "解锁 锁定 unlock", run: () => this.unlockAllWidgets() },
+      { id: "ratio_16_9", label: "规整选中组件为 16:9 宽屏比例", kbd: "", kw: "比例 16:9 宽高比", run: () => this.applyAspectRatioToSelection("16:9") },
+      { id: "ratio_4_3", label: "规整选中组件为 4:3 标准比例", kbd: "", kw: "比例 4:3 宽高比", run: () => this.applyAspectRatioToSelection("4:3") },
+      { id: "ratio_1_1", label: "规整选中组件为 1:1 正方比例", kbd: "", kw: "比例 1:1 正方形", run: () => this.applyAspectRatioToSelection("1:1") },
+      { id: "adjust_size", label: "容器自适应包裹子组件 (Adjust Size)", kbd: "Ctrl+J", kw: "容器 包裹 自适应 adjust", run: () => this.adjustContainerSize() },
+      { id: "clone_all_pages", label: "选中组件一键同步克隆至其余全部子页", kbd: "", kw: "克隆 母版 同步 全部子页", run: () => this.cloneSelectionToAllPages() },
+      { id: "guides_mgr", label: "打开参考线管理器与构图预设", kbd: "", kw: "参考线 居中 三分 guides", run: () => this.openGuidesManagerModal() },
+    ];
+  }
+
+  /** 打开 Qt Creator / Office Tell Me 风格「大屏设计器命令搜索面板 (Ctrl+Shift+P / Alt+Q)」 */
+  openScreenActionPalette() {
+    if (!this.dashboard) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("biActionPaletteModal");
+    if (old) { old.remove(); return; }
+    const catalog = this.getScreenActionCatalog();
+    const mask = document.createElement("div");
+    mask.id = "biActionPaletteModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>大屏命令面板 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Ctrl+Shift+P / Alt+Q</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bapClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+          <input class="ctrl-input" id="bapInp" placeholder="输入命令关键词（如：换色、弹窗、字号、宫格、变量、说明书）..." />
+          <div id="bapList" style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bapClose").onclick = close;
+
+    const inp = mask.querySelector("#bapInp");
+    const listEl = mask.querySelector("#bapList");
+    let curIdx = 0;
+    let filtered = catalog;
+
+    const execItem = (item) => {
+      if (!item) return;
+      close();
+      item.run();
+    };
+    const render = () => {
+      const q = String(inp.value || "").trim().toLowerCase();
+      filtered = q ? catalog.filter((it) => `${it.label} ${it.kw} ${it.kbd}`.toLowerCase().includes(q)) : catalog;
+      if (curIdx >= filtered.length) curIdx = 0;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
+        return;
+      }
+      listEl.innerHTML = filtered.map((it, i) => `
+        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-bap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;">
+          <span>${escH(it.label)}</span>
+          ${it.kbd ? `<span class="mono" style="opacity:0.75;font-size:11px;">${escH(it.kbd)}</span>` : ""}
+        </button>`).join("");
+      listEl.querySelectorAll("[data-bap-i]").forEach((btn) => {
+        btn.onclick = () => execItem(filtered[Number(btn.dataset.bapI)]);
+      });
+    };
+
+    inp.addEventListener("input", () => { curIdx = 0; render(); });
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, filtered.length); render(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); execItem(filtered[curIdx]); }
+    });
+    render();
+    setTimeout(() => inp.focus(), 10);
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -8399,6 +8526,9 @@ export class ScreenDesigner {
         { id: "clone_all_pages", label: "⊞ 同步克隆到其余全部子页" },
       ] : []),
       { id: "reset_size", label: "重置推荐尺寸" },
+      { id: "ratio_16_9", label: "📐 规整为 16:9 画幅" },
+      { id: "ratio_4_3", label: "📐 规整为 4:3 画幅" },
+      { id: "ratio_1_1", label: "📐 规整为 1:1 正方" },
       { id: "brush", label: "复制外观样式刷" },
       { id: "style_presets", label: "🎨 外观样式预设库…" },
       ...this._findConnectedPeerWidgets(w.id).slice(0, 4).map((p) => ({
@@ -8662,6 +8792,9 @@ export class ScreenDesigner {
         if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
         const r = this.cloneSelectionToAllPages();
         if (r && r.targetPages > 0) showToast(`已同步克隆到其余 ${r.targetPages} 个子页（共新增 ${r.createdCount} 项）`, "ok");
+      } else if (act === "ratio_16_9" || act === "ratio_4_3" || act === "ratio_1_1") {
+        if (!this.multiSelected.has(w.id)) this.selectedId = w.id;
+        this.applyAspectRatioToSelection(act === "ratio_16_9" ? "16:9" : (act === "ratio_4_3" ? "4:3" : "1:1"));
       } else if (act === "brush") {
         this._setStyleBrush(w.style || {});
         showToast("样式刷已启用：点击目标组件应用外观", "info");

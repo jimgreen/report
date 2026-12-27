@@ -763,6 +763,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="formulaAuditSheet" title="扫描全工作簿所有公式与动态绑定，一键生成「公式审计清单」新表">公式清单</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="gradeBucket" title="在选中数值列右侧一键生成原生嵌套 IF 分档评级公式列">分档评级</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="actionPalette" title="打开报表操作说明命令搜索面板 (Alt+Q / Ctrl+Shift+P)">⌘ 搜命令</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1177,6 +1181,7 @@
               <button type="button" class="btn btn-xs" id="btnBiGenNav" title="依据全大屏子页一键生成顶部导航按钮条并自动绑定 switch_page 联动" style="height:20px;padding:0 4px;">🧭</button>
               <button type="button" class="btn btn-xs" id="btnBiRecolor" title="扫描全大屏配色盘并一键跨子页批量替换主色/字体色/边框色" style="height:20px;padding:0 4px;">🎨</button>
               <button type="button" class="btn btn-xs" id="btnBiExportSpec" title="一键生成全大屏页面/组件/内存变量/信号-槽联动 Markdown 工程交付说明书" style="height:20px;padding:0 4px;">📄</button>
+              <button type="button" class="btn btn-xs" id="btnBiCmdPalette" title="打开大屏命令搜索面板 (Ctrl+Shift+P / Alt+Q)" style="height:20px;padding:0 5px;font-weight:700;">⌘</button>
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1738,6 +1743,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="docReadability" title="统计全文字数、中英文词数、图表表格数与估算阅读/朗读时长">
                     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
                     <span>阅读统计</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="actionPalette" title="打开文档操作说明命令搜索面板 (Alt+Q / Ctrl+Shift+P)">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/></svg>
+                    <span>搜命令</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

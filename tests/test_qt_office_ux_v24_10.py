@@ -4043,3 +4043,200 @@ console.log("ROUND21_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "w:vMerge" in xml_s
+
+
+def test_round22_all_palettes_qt_aspect_sheet_grade_and_doc_autofit_e2e():
+    """第 22 轮全栈真运行态与真导出测试：三端 Alt+Q/Ctrl+Shift+P 命令面板目录、Qt 16:9/4:3/1:1 比例规整、Excel 分档评级真 .xlsx 求值、Word 静态表按内容自适应列宽真 .docx 导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'id="btnBiCmdPalette"' in html
+    assert 'data-rrib-cmd="gradeBucket"' in html and 'data-rrib-cmd="actionPalette"' in html
+    assert 'data-rib-cmd="actionPalette"' in html
+    assert 'Alt + Q / Ctrl + Shift + P' in app_js
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 命令面板目录完整性 + 16:9 / 4:3 / 1:1 比例规整
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 22,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "v1", type: "line", title: "负荷曲线", x: 20, y: 20, w: 320, h: 100, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const scrCat = scr.getScreenActionCatalog();
+assert.ok(scrCat.length >= 20);
+assert.ok(scrCat.every((c) => c.id && c.label && typeof c.run === "function"));
+
+scr.selectedId = "v1";
+const r169 = scr.applyAspectRatioToSelection("16:9");
+assert.equal(r169.ok, true);
+assert.equal(scr.widgets[0].h, 180); // 320 / (16/9) = 180
+scr.applyAspectRatioToSelection("4:3");
+assert.equal(scr.widgets[0].h, 240); // 320 / (4/3) = 240
+scr.applyAspectRatioToSelection("1:1");
+assert.equal(scr.widgets[0].h, 320);
+
+// 2. Excel 命令面板目录完整性 + 分档评级嵌套 IF 公式列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 22,
+  config: {
+    sheets: [{
+      name: "负载监测",
+      rows: 5,
+      cols: 5,
+      cells: {
+        "0,0": { value: "主变" }, "0,1": { value: "负载率" },
+        "1,0": { value: "1#" },   "1,1": { value: 92 },
+        "2,0": { value: "2#" },   "2,1": { value: 72 },
+        "3,0": { value: "3#" },   "3,1": { value: 45 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+const rptCat = rpt.getSheetActionCatalog();
+assert.ok(rptCat.length >= 25);
+assert.ok(rptCat.every((c) => c.id && c.label && typeof c.run === "function"));
+
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const gb = rpt._addGradeBucketColumn("load");
+assert.equal(gb.ok, true);
+assert.equal(gb.dstCol, 2);
+assert.equal(rpt.sheet.cells["0,2"].value, "负载分级");
+assert.equal(rpt.sheet.cells["1,2"].value, '=IF(B2>=85,"高载",IF(B2>=60,"正常","轻载"))');
+
+// 3. Word 命令面板目录完整性 + 静态表格按内容视觉宽度智能自适应列宽
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.config = {
+  page: {},
+  blocks: [{
+    id: "t1",
+    type: "table",
+    staticGrid: {
+      rows: 2,
+      cols: 3,
+      merges: [],
+      cells: {
+        "0,0": { display: "序号" }, "0,1": { display: "设备" }, "0,2": { display: "详细运行巡检结论与整改意见" },
+        "1,0": { display: "1" },    "1,1": { display: "1#主变" }, "1,2": { display: "油温及套管绝缘一切正常无需停电消缺" },
+      },
+    },
+  }],
+};
+const docCat = doc.getDocActionCatalog();
+assert.ok(docCat.length >= 20);
+assert.ok(docCat.every((c) => c.id && c.label && typeof c.run === "function"));
+
+const af = doc._autoFitStaticTableColWidths("t1", { totalWidth: 600 });
+assert.equal(af.ok, true);
+assert.equal(af.totalWidth, 600);
+// 备注列(第2列)视觉宽度显著大于序号列(第0列)
+assert.ok(af.colWidths["2"] > af.colWidths["1"] && af.colWidths["1"] >= af.colWidths["0"]);
+
+console.log("ROUND22_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-22 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND22_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 嵌套 IF 分档公式真 .xlsx 求值 + Word 自适应 colWidths 真 .docx 导出
+    r_out = render_report({
+        "sheets": [{
+            "name": "分级",
+            "rows": 4, "cols": 3,
+            "cells": {
+                "0,0": {"value": "主变"}, "0,1": {"value": "负载率"}, "0,2": {"value": "负载分级"},
+                "1,0": {"value": "1#"}, "1,1": {"value": 92}, "1,2": {"value": '=IF(B2>=85,"高载",IF(B2>=60,"正常","轻载"))'},
+                "2,0": {"value": "2#"}, "2,1": {"value": 72}, "2,2": {"value": '=IF(B3>=85,"高载",IF(B3>=60,"正常","轻载"))'},
+                "3,0": {"value": "3#"}, "3,1": {"value": 45}, "3,2": {"value": '=IF(B4>=85,"高载",IF(B4>=60,"正常","轻载"))'},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["C2"].value == "高载"
+    assert ws["C3"].value == "正常"
+    assert ws["C4"].value == "轻载"
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t1", "type": "table", "title": "自适应表",
+            "staticGrid": {
+                "rows": 2, "cols": 3,
+                "colWidths": {"0": 60, "1": 120, "2": 420},
+                "cells": {
+                    "0,0": {"display": "序号"}, "0,1": {"display": "设备"}, "0,2": {"display": "备注"},
+                    "1,0": {"display": "1"}, "1,1": {"display": "1#主变"}, "1,2": {"display": "运行正常"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("autofit_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "w:tblGrid" in xml_s and "运行正常" in xml_s

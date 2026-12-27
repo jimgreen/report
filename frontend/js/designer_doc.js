@@ -3296,6 +3296,7 @@ export class DocDesigner {
         item("dedupTableRows", "⊟ 删除表格重复行"),
         item("exportTableCsv", "📤 导出此表为 CSV"),
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
+        item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3350,6 +3351,7 @@ export class DocDesigner {
         item("dedupTableRows", "⊟ 删除表格重复行"),
         item("exportTableCsv", "📤 导出此表为 CSV"),
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
+        item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3402,6 +3404,7 @@ export class DocDesigner {
         item("dedupTableRows", "⊟ 删除表格重复行"),
         item("exportTableCsv", "📤 导出此表为 CSV"),
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
+        item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4691,6 +4694,9 @@ export class DocDesigner {
       return;
     } else if (act === "mergeAdjSame") {
       const res = this._mergeAdjacentIdenticalCells(bid, sel.c1, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "autoFitTblCols") {
+      const res = this._autoFitStaticTableColWidths(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -8337,6 +8343,7 @@ export class DocDesigner {
         else if (cmd === "extractAcronyms") this._insertAcronymsGlossaryTable();
         else if (cmd === "deepCleanSpace") this._deepCleanDocumentWhitespace();
         else if (cmd === "docReadability") this._openReadabilityModal();
+        else if (cmd === "actionPalette") this.openDocActionPalette();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -8947,6 +8954,11 @@ export class DocDesigner {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
         e.preventDefault();
         this._openGoToModal();
+        return;
+      }
+      if (((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") || (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "q")) {
+        e.preventDefault();
+        this.openDocActionPalette();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v" && inEditable) {
@@ -19312,6 +19324,148 @@ export class DocDesigner {
       showToast("已在文首插入文档摘要卡", "ok");
       close();
     };
+  }
+
+  /**
+   * 借鉴 Word 表格「根据内容自动调整」：按每列视觉字符宽度（中文=2/英文=1，跳过跨列合并格）智能分配列宽并贴合纸面宽度（导出 .docx 同步生效，单步撤销）
+   */
+  _autoFitStaticTableColWidths(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法调整列宽", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 1 || cols < 1) return { ok: false };
+
+    const merges = Array.isArray(g.merges) ? g.merges : [];
+    const isSpanColCell = (r, c) => merges.some((m) => Number(m.c2) > Number(m.c1) && Number(m.r1) <= r && Number(m.r2) >= r && Number(m.c1) <= c && Number(m.c2) >= c);
+    const visualLen = (str) => {
+      let w = 0;
+      for (const ch of String(str || "").trim()) {
+        w += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 2 : 1;
+      }
+      return w;
+    };
+
+    const weights = [];
+    for (let c = 0; c < cols; c++) {
+      let maxW = 3;
+      for (let r = 0; r < rows; r++) {
+        if (isSpanColCell(r, c)) continue;
+        const txt = String(g.cells[`${r},${c}`]?.display ?? g.cells[`${r},${c}`]?.value ?? "");
+        const lineMax = Math.max(0, ...txt.split(/\r?\n/).map(visualLen));
+        if (lineMax > maxW) maxW = lineMax;
+      }
+      weights.push(Math.min(40, Math.max(3, maxW)));
+    }
+
+    const totalAvail = Math.max(cols * 48, Math.round(Number(opts.totalWidth || blk.w || 620)));
+    const sumW = weights.reduce((a, b) => a + b, 0) || cols;
+    const rawPx = weights.map((wt) => Math.max(48, Math.round((totalAvail * wt) / sumW)));
+    const curSum = rawPx.reduce((a, b) => a + b, 0);
+    if (curSum !== totalAvail && rawPx.length) {
+      // 将舍入差额调整到最宽列，保证总宽严丝合缝
+      let widestIdx = 0;
+      for (let i = 1; i < rawPx.length; i++) if (rawPx[i] > rawPx[widestIdx]) widestIdx = i;
+      rawPx[widestIdx] = Math.max(48, rawPx[widestIdx] + (totalAvail - curSum));
+    }
+
+    if (!opts.skipUndo) this._pushUndo?.("静态表格按内容自适应列宽");
+    const colWidths = {};
+    rawPx.forEach((px, ci) => { colWidths[String(ci)] = px; });
+    g.colWidths = colWidths;
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已按内容视觉宽度自适应调整 ${cols} 列宽`, "ok");
+    }
+    return { ok: true, colWidths, totalWidth: rawPx.reduce((a, b) => a + b, 0) };
+  }
+
+  /** 返回 Word 文档设计器全部可搜索生产力命令目录（驱动 Alt+Q / Ctrl+Shift+P 操作说明面板） */
+  getDocActionCatalog() {
+    return [
+      { id: "update_fields", label: "一键更新全文目录页码、编号与表内公式", kbd: "F9", kw: "更新域 目录 公式 编号 f9", run: () => this.updateAllDocumentFields() },
+      { id: "go_to", label: "按页码 / 章节标题 / 书签定位直达", kbd: "Ctrl+G", kw: "定位 跳转 页码 书签 goto", run: () => this._openGoToModal() },
+      { id: "doc_objects", label: "全文图表、表格与代码块对象导航清单", kbd: "", kw: "对象 导航 图表 表格 清单", run: () => this._openDocObjectsNavModal() },
+      { id: "doc_readability", label: "文档字数、结构与阅读时长统计面板", kbd: "", kw: "字数 统计 阅读 时长 摘要", run: () => this._openReadabilityModal() },
+      { id: "doc_inspect", label: "文档规范性一键体检 (空段/断链/重书签)", kbd: "", kw: "体检 规范 空段 书签 质量", run: () => this._openDocumentInspectorModal() },
+      { id: "expr_inspect", label: "清点全文 #{...} 动态绑定并批量换数据集", kbd: "", kw: "绑定 表达式 数据集 替换", run: () => this._openExpressionsInspectorModal() },
+      { id: "batch_highlight", label: "全文关键词批量荧光高亮 / 清除高亮", kbd: "", kw: "高亮 荧光 关键词 标注", run: () => this._openBatchHighlightModal() },
+      { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
+      { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
+      { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
+      { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
+      { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
+      { id: "renumber_prefixes", label: "按章节重编正文错乱手写序号 (1. / （1） / 一、)", kbd: "", kw: "序号 编号 重排 列表", run: () => this._renumberParagraphPrefixes() },
+      { id: "deep_clean_space", label: "深度净化全文冗余空格与不可见零宽字符", kbd: "", kw: "空白 空格 零宽 净化 清理", run: () => this._deepCleanDocumentWhitespace() },
+      { id: "smart_punct", label: "中文智能标点规范 (半角转全角并保护小数/表达式)", kbd: "", kw: "标点 中文 全角 半角", run: () => this._smartPunctDocument() },
+      { id: "cjk_space", label: "中英文与数字之间自动插入规范半角空格", kbd: "", kw: "中英 空格 排版 盘古", run: () => this._autoSpaceDocumentCjk() },
+      { id: "body_indent2", label: "一键切换全文正文段落 2 字符首行缩进", kbd: "", kw: "缩进 首行 正文 2字符", run: () => this._toggleAllBodyFirstLineIndent() },
+      { id: "reveal_fmt", label: "打开样式检查器查看选中段完整排版参数", kbd: "Shift+F1", kw: "样式 检查器 格式 reveal", run: () => this._openRevealFormattingModal() },
+      { id: "manage_bookmarks", label: "文档书签导航与管理器", kbd: "", kw: "书签 bookmark 导航", run: () => this._openBookmarkManagerModal() },
+      { id: "quick_parts", label: "文档快速部件库 (复用标准段落与表格)", kbd: "", kw: "部件 复用 模板 quick parts", run: () => this._openQuickPartsModal() },
+      { id: "markdown_io", label: "Markdown 双向导入 / 导出", kbd: "", kw: "markdown md 导入 导出", run: () => this._openMarkdownIoModal() },
+    ];
+  }
+
+  /** 打开 Word Office Tell Me 风格「操作说明与命令搜索面板 (Alt+Q / Ctrl+Shift+P)」 */
+  openDocActionPalette() {
+    if (!this.config) return;
+    const old = document.getElementById("docActionPaletteModal");
+    if (old) { old.remove(); return; }
+    const catalog = this.getDocActionCatalog();
+    const mask = document.createElement("div");
+    mask.id = "docActionPaletteModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>文档命令面板 (操作说明) <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Alt+Q / Ctrl+Shift+P</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dapClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+          <input class="ctrl-input" id="dapInp" placeholder="搜索命令（如：三线表、断行、单位、日期、高亮、术语表、阅读统计）..." />
+          <div id="dapList" style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dapClose").onclick = close;
+
+    const inp = mask.querySelector("#dapInp");
+    const listEl = mask.querySelector("#dapList");
+    let curIdx = 0;
+    let filtered = catalog;
+    const execItem = (item) => { if (!item) return; close(); item.run(); };
+    const render = () => {
+      const q = String(inp.value || "").trim().toLowerCase();
+      filtered = q ? catalog.filter((it) => `${it.label} ${it.kw} ${it.kbd}`.toLowerCase().includes(q)) : catalog;
+      if (curIdx >= filtered.length) curIdx = 0;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
+        return;
+      }
+      listEl.innerHTML = filtered.map((it, i) => `
+        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-dap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;">
+          <span>${esc(it.label)}</span>
+          ${it.kbd ? `<span class="mono" style="opacity:0.75;font-size:11px;">${esc(it.kbd)}</span>` : ""}
+        </button>`).join("");
+      listEl.querySelectorAll("[data-dap-i]").forEach((btn) => {
+        btn.onclick = () => execItem(filtered[Number(btn.dataset.dapI)]);
+      });
+    };
+
+    inp.addEventListener("input", () => { curIdx = 0; render(); });
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, filtered.length); render(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); execItem(filtered[curIdx]); }
+    });
+    render();
+    setTimeout(() => inp.focus(), 10);
   }
 
   /**

@@ -715,6 +715,9 @@ export class SheetDesigner {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
         e.preventDefault();
         this._openGoToSpecialModal();
+      } else if (((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") || (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "q")) {
+        e.preventDefault();
+        this.openSheetActionPalette();
       } else if ((e.ctrlKey || e.metaKey) && e.key === "1") {
         e.preventDefault();
         this._openCellFormatModal();
@@ -11261,6 +11264,10 @@ export class SheetDesigner {
           this._openColorScaleModal();
         } else if (cmd === "formulaAuditSheet") {
           this._buildFormulaAuditSheet();
+        } else if (cmd === "gradeBucket") {
+          this._openGradeBucketModal();
+        } else if (cmd === "actionPalette") {
+          this.openSheetActionPalette();
         }
       }
     });
@@ -15095,6 +15102,190 @@ export class SheetDesigner {
     this.renderAll?.();
     showToast(`已生成「${name}」（公式 ${formulaCount} 条 / 绑定 ${bindingCount} 条）`, "ok");
     return { ok: true, sheetName: name, formulaCount, bindingCount, total: rows.length };
+  }
+
+  /**
+   * 借鉴 Excel 业务评级与负载分级：在选中数值列右侧一键写入原生嵌套 =IF(...) 分档评级公式列（单步可撤销）
+   * @param {"load"|"score"|"target"} preset
+   */
+  _addGradeBucketColumn(preset = "load") {
+    if (!this.sheet) return null;
+    const pKey = ["load", "score", "target"].includes(preset) ? preset : "load";
+    const { r1, c1, r2, c2 } = this.normSel;
+    if (r2 <= r1) {
+      showToast("请先选中同一列中至少 2 行数值区域", "info");
+      return null;
+    }
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const colL = colToLetters(srcCol);
+    const hdrTitle = { load: "负载分级", score: "绩效评级", target: "达标判定" }[pKey];
+    this.snapshot(`生成${hdrTitle}公式列`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    if (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value) {
+      cells[`${r1 - 1},${dstCol}`] = {
+        value: hdrTitle,
+        style: { bold: true, bg: "#EFF6FF", border: true, align: "center" },
+      };
+    }
+
+    let formulaCount = 0;
+    for (let r = r1; r <= r2; r++) {
+      const ref = `${colL}${r + 1}`;
+      let expr = "";
+      if (pKey === "load") expr = `=IF(${ref}>=85,"高载",IF(${ref}>=60,"正常","轻载"))`;
+      else if (pKey === "score") expr = `=IF(${ref}>=90,"优",IF(${ref}>=80,"良",IF(${ref}>=60,"中","待改进")))`;
+      else expr = `=IF(${ref}>=100,"达标","未达标")`;
+      cells[`${r},${dstCol}`] = {
+        value: expr,
+        style: { border: true, align: "center", bold: true },
+      };
+      formulaCount++;
+    }
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已在 ${colToLetters(dstCol)} 列生成 ${formulaCount} 条「${hdrTitle}」公式`, "ok");
+    return { ok: true, dstCol, formulaCount, preset: pKey };
+  }
+
+  /** 打开 Excel 风格「数据分档/评级列」选择弹窗 */
+  _openGradeBucketModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetGradeBucketModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetGradeBucketModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生数据分档 / 评级列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sgbkClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">分档规则</label>
+            <select class="ctrl-select" id="sgbkPreset" style="flex:1;">
+              <option value="load">设备负载三档 (≥85 高载 / ≥60 正常 / 轻载)</option>
+              <option value="score">考核绩效四档 (≥90 优 / ≥80 良 / ≥60 中 / 待改进)</option>
+              <option value="target">指标达标二档 (≥100 达标 / 未达标)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sgbkCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sgbkRun">在右侧生成</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sgbkClose").onclick = close;
+    mask.querySelector("#sgbkCancel").onclick = close;
+    mask.querySelector("#sgbkRun").onclick = () => {
+      this._addGradeBucketColumn(mask.querySelector("#sgbkPreset").value);
+      close();
+    };
+  }
+
+  /** 返回 Excel 报表设计器全部可搜索生产力命令目录（驱动 Alt+Q / Ctrl+Shift+P 操作说明面板） */
+  getSheetActionCatalog() {
+    return [
+      { id: "grade_bucket", label: "派生数据分档 / 评级公式列 (IF分箱)", kbd: "", kw: "分档 评级 分箱 负载 绩效 if", run: () => this._openGradeBucketModal() },
+      { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
+      { id: "formula_audit", label: "生成全工作簿「公式审计清单」新表", kbd: "", kw: "公式 清单 审计 绑定 audit", run: () => this._buildFormulaAuditSheet() },
+      { id: "growth_rate", label: "派生环比增长率列 (MoM %)", kbd: "", kw: "环比 增速 增长率 同比 percent", run: () => this._addGrowthRateColumn() },
+      { id: "moving_avg", label: "派生移动平均平滑列 (MA3/5/7)", kbd: "", kw: "移动平均 均线 平滑 趋势 ma", run: () => this._openMovingAvgModal() },
+      { id: "rank_cumsum", label: "派生降序排名列 (RANK) / 累计求和列", kbd: "", kw: "排名 rank 累计 求和 cumsum", run: () => this._openRankOrCumsumModal() },
+      { id: "normalize_col", label: "派生 0~100 极差归一化 / Z-Score 标准分列", kbd: "", kw: "归一化 标准化 zscore minmax", run: () => this._openNormalizeColModal() },
+      { id: "derived_share", label: "派生占比列 (%) / 逐行增量列 (Δ)", kbd: "", kw: "占比 增量 派生列 share delta", run: () => this._openDerivedColumnModal() },
+      { id: "top_bottom_n", label: "突出显示选区 Top-N / Bottom-N 极值", kbd: "", kw: "极值 top bottom 最大 最小 高亮", run: () => this._openTopBottomModal() },
+      { id: "outliers", label: "IQR 四分位距离群异常值体检与标红", kbd: "", kw: "离群 异常值 iqr 体检 标红", run: () => this._highlightOutliersInSelection(1.5) },
+      { id: "groupby", label: "按分组列聚合汇总新表 (GroupBy)", kbd: "", kw: "分组 聚合 汇总 groupby sum avg", run: () => this._openGroupByModal() },
+      { id: "value_counts", label: "选区分类频次统计新表 (Value Counts)", kbd: "", kw: "频次 分类 统计 占比 counts", run: () => this._buildValueCountsSheet() },
+      { id: "desc_stats", label: "选区数值描述性统计分析", kbd: "", kw: "描述统计 均值 中位数 标准差 方差", run: () => this._openDescStatsModal() },
+      { id: "remove_dups", label: "选区删除重复行 (Remove Duplicates)", kbd: "", kw: "去重 删除重复行 duplicate", run: () => this._openRemoveDuplicatesModal() },
+      { id: "del_blanks", label: "删除选区完全空白行", kbd: "", kw: "空白行 删除 空行", run: () => this._deleteBlankRowsInSelection() },
+      { id: "impute_missing", label: "缺失值智能填补 (0 / 均值 / 中位数)", kbd: "", kw: "缺失 填补 空白 均值 中位数 impute", run: () => this._openImputeMissingModal() },
+      { id: "fill_blanks", label: "拆分合并格后向下/向右补齐空白格", kbd: "", kw: "补齐 空白 合并格 fill", run: () => this._openFillBlanksModal() },
+      { id: "mask_sensitive", label: "敏感数据一键脱敏 (手机/身份证/姓名/邮箱)", kbd: "", kw: "脱敏 隐私 手机 身份证 姓名 mask", run: () => this._openMaskDataModal() },
+      { id: "clean_text", label: "选区文本批量清洗 (去空格/全半角/前后缀)", kbd: "", kw: "文本 清洗 空格 大小写 clean", run: () => this._openCleanTextModal() },
+      { id: "transform_nums", label: "数值批量单位换算 / 取整", kbd: "", kw: "换算 万元 kw mw 取整 数值", run: () => this._openTransformNumbersModal() },
+      { id: "transpose_sel", label: "选区原地行列转置", kbd: "", kw: "转置 行列互换 transpose", run: () => this._transposeSelectionInPlace() },
+      { id: "swap_cols", label: "选区首尾两列一键对调", kbd: "", kw: "对调 互换 列 swap", run: () => this._swapEdgeColsOrRows("col") },
+      { id: "compare_sheets", label: "跨工作表单元格差异比对", kbd: "", kw: "比对 差异 跨表 compare diff", run: () => this._openCompareSheetsModal() },
+      { id: "clone_template", label: "克隆当前表为空白复用模板表", kbd: "", kw: "模板 克隆 清空数据 复用 template", run: () => this._cloneSheetAsCleanTemplate() },
+      { id: "quick_totals", label: "选区底部与右侧一键生成行列交叉总计", kbd: "", kw: "总计 合计 交叉 求和 total", run: () => this._addQuickTotalsRowAndCol() },
+      { id: "toggle_abs", label: "选区公式批量锁定 / 解除绝对引用 ($A$1)", kbd: "", kw: "绝对引用 相对引用 锁定 $ f4", run: () => this._batchToggleFormulaAbsRefs(null) },
+      { id: "formulas_to_val", label: "选区公式批量转为静态数值", kbd: "", kw: "转值 静态值 粘贴值 formula", run: () => this._convertFormulasToValues() },
+      { id: "goal_seek", label: "模拟分析：单变量求解 (Goal Seek)", kbd: "", kw: "单变量 求解 模拟 goal seek", run: () => this._openGoalSeekModal() },
+      { id: "watch_window", label: "打开 / 收起跨 Sheet 公式监视窗口", kbd: "", kw: "监视窗口 公式 watch", run: () => this.toggleWatchWindow() },
+      { id: "custom_views", label: "自定义视图管理 (Custom Views)", kbd: "", kw: "视图 隐藏 冻结 custom views", run: () => this._openCustomViewsModal() },
+      { id: "wb_stats", label: "工作簿统计信息总览", kbd: "", kw: "统计 工作簿 信息 stats", run: () => this._openWorkbookStatsModal() },
+    ];
+  }
+
+  /** 打开 Excel Office Tell Me 风格「操作说明与命令搜索面板 (Alt+Q / Ctrl+Shift+P)」 */
+  openSheetActionPalette() {
+    if (!this.sheet) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("sheetActionPaletteModal");
+    if (old) { old.remove(); return; }
+    const catalog = this.getSheetActionCatalog();
+    const mask = document.createElement("div");
+    mask.id = "sheetActionPaletteModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:520px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>报表命令面板 (操作说明) <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Alt+Q / Ctrl+Shift+P</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sapClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+          <input class="ctrl-input" id="sapInp" placeholder="搜索命令（如：分档、热力、脱敏、去重、频次、分组、比对、均线、公式清单）..." />
+          <div id="sapList" style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sapClose").onclick = close;
+
+    const inp = mask.querySelector("#sapInp");
+    const listEl = mask.querySelector("#sapList");
+    let curIdx = 0;
+    let filtered = catalog;
+    const execItem = (item) => { if (!item) return; close(); item.run(); };
+    const render = () => {
+      const q = String(inp.value || "").trim().toLowerCase();
+      filtered = q ? catalog.filter((it) => `${it.label} ${it.kw} ${it.kbd}`.toLowerCase().includes(q)) : catalog;
+      if (curIdx >= filtered.length) curIdx = 0;
+      if (!filtered.length) {
+        listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
+        return;
+      }
+      listEl.innerHTML = filtered.map((it, i) => `
+        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-sap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;">
+          <span>${escH(it.label)}</span>
+          ${it.kbd ? `<span class="mono" style="opacity:0.75;font-size:11px;">${escH(it.kbd)}</span>` : ""}
+        </button>`).join("");
+      listEl.querySelectorAll("[data-sap-i]").forEach((btn) => {
+        btn.onclick = () => execItem(filtered[Number(btn.dataset.sapI)]);
+      });
+    };
+
+    inp.addEventListener("input", () => { curIdx = 0; render(); });
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, filtered.length); render(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); execItem(filtered[curIdx]); }
+    });
+    render();
+    setTimeout(() => inp.focus(), 10);
   }
 
   /**
