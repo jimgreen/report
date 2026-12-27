@@ -5653,6 +5653,8 @@ export class ScreenDesigner {
       { id: "vars_preset_io", label: "全大屏内存变量工况预设 JSON 导出 / 导入切换", kbd: "", kw: "变量 工况 预设 场景 导出 导入 vars preset scenario json", run: () => this.openVarsPresetModal() },
       { id: "gen_status_bar", label: "一键生成底部标准 QStatusBar 状态栏 (灯/变量/时钟)", kbd: "", kw: "状态栏 底部 时钟 指示灯 statusbar qstatusbar", run: () => this.generateStatusBar() },
       { id: "gen_header_banner", label: "一键生成顶部「标准指挥主标题栏」 (标题/副标/时钟)", kbd: "", kw: "标题栏 顶部 横幅 时钟 主标题 banner header", run: () => this.openHeaderBannerModal() },
+      { id: "gen_kpi_strip", label: "一键生成顶部等宽「N 列 KPI 指标卡横条」 (3~6 卡)", kbd: "", kw: "kpi 指标卡 横条 看板 顶部 等宽 卡片 strip metrics", run: () => this.openKpiStripModal() },
+      { id: "align_key_object", label: "以主选组件为锚点「关键对象精准对齐」 (Align to Key)", kbd: "", kw: "对齐 关键对象 主选 锚点 边线 中心 align key object", run: () => this.openAlignToKeyModal() },
       { id: "snippet_io", label: "选中组件模板片段 JSON 跨大屏导出 / 导入 (含联动)", kbd: "", kw: "片段 模板 导出 导入 复用 跨大屏 json snippet", run: () => this.openSnippetIoModal() },
       { id: "gen_help_dlg", label: "一键生成本页「操作指南弹窗」与右上角帮助按钮", kbd: "", kw: "帮助 操作指南 弹窗 说明书 f1 help dialog", run: () => this.generateHelpOverlayDialog() },
       { id: "batch_chart_opts", label: "选区 / 本页图表视觉开关一键统一 (引擎/平滑/标签/图例)", kbd: "", kw: "图表 视觉 平滑 标签 图例 echarts chart options", run: () => this.openBatchChartOptionsModal() },
@@ -10207,6 +10209,266 @@ export class ScreenDesigner {
     this.renderInspector?.();
     showToast(`已将 ${plans.length} 个越界/异常尺寸组件安全拉回画布内（涉及 ${pagesTouched} 页）`, "ok");
     return { ok: true, fixedCount: plans.length, pagesTouched };
+  }
+
+  /**
+   * 借鉴 Qt / Figma / Illustrator「关键对象对齐 (Align to Key Object)」：
+   * 固定主选组件 (selectedId) 坐标尺寸纹丝不动，其余多选同层未锁定组件按指定方向精准贴齐主选边线/中线/宽高（单步撤销）
+   * @param {"left"|"right"|"top"|"bottom"|"center_h"|"center_v"|"same_w"|"same_h"} mode
+   */
+  alignSelectionToKeyObject(mode = "left") {
+    if (!this.dashboard) return { ok: false, alignedCount: 0 };
+    const valid = ["left", "right", "top", "bottom", "center_h", "center_v", "same_w", "same_h"];
+    const m = valid.includes(mode) ? mode : "left";
+    const selIds = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => selIds.includes(w.id));
+    if (list.length < 2) {
+      showToast("请先多选至少 2 个组件（最后点选者为主选锚点）再执行关键对象对齐", "info");
+      return { ok: false, alignedCount: 0 };
+    }
+    const key = list.find((w) => w.id === this.selectedId) || list[0];
+    const keyParent = key.parentId || "";
+    const others = list.filter((w) => w.id !== key.id && !w.locked && (w.parentId || "") === keyParent);
+    if (!others.length) {
+      showToast("未找到除主选锚点外的同层未锁定组件", "info");
+      return { ok: false, alignedCount: 0 };
+    }
+
+    const kx = Number(key.x || 0);
+    const ky = Number(key.y || 0);
+    const kw = Number(key.w || 100);
+    const kh = Number(key.h || 60);
+    const kCx = kx + kw / 2;
+    const kCy = ky + kh / 2;
+
+    const labels = {
+      left: "左对齐至锚点", right: "右对齐至锚点", top: "顶对齐至锚点", bottom: "底对齐至锚点",
+      center_h: "水平居中至锚点", center_v: "垂直居中至锚点", same_w: "等宽匹配锚点", same_h: "等高匹配锚点",
+    };
+    this.snapshot(`关键对象${labels[m]} (${others.length} 个组件)`);
+
+    others.forEach((w) => {
+      const ww = Number(w.w || 100);
+      const wh = Number(w.h || 60);
+      if (m === "left") w.x = Math.round(kx);
+      else if (m === "right") w.x = Math.max(0, Math.round(kx + kw - ww));
+      else if (m === "top") w.y = Math.round(ky);
+      else if (m === "bottom") w.y = Math.max(0, Math.round(ky + kh - wh));
+      else if (m === "center_h") w.x = Math.max(0, Math.round(kCx - ww / 2));
+      else if (m === "center_v") w.y = Math.max(0, Math.round(kCy - wh / 2));
+      else if (m === "same_w") w.w = Math.max(24, Math.round(kw));
+      else if (m === "same_h") w.h = Math.max(20, Math.round(kh));
+    });
+
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${others.length} 个组件${labels[m]}「${key.title || key.id}」`, "ok");
+    return { ok: true, keyId: key.id, alignedCount: others.length, mode: m };
+  }
+
+  /** 打开「以主选组件为锚点的关键对象精准对齐」弹窗 */
+  openAlignToKeyModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biAlignKeyModal");
+    if (old) old.remove();
+    const key = (this.widgets || []).find((w) => w.id === this.selectedId);
+    const mask = document.createElement("div");
+    mask.id = "biAlignKeyModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>关键对象精准对齐 (锚点: ${esc((key?.title || key?.id || "未选").slice(0, 14))})</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bakClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>对齐方式（锚点不动，其余组件贴齐）</span>
+            <select id="bakMode" class="input-sm">
+              <option value="left" selected>左对齐到主选左边线</option>
+              <option value="right">右对齐到主选右边线</option>
+              <option value="top">顶对齐到主选顶边线</option>
+              <option value="bottom">底对齐到主选底边线</option>
+              <option value="center_h">水平中线对齐到主选中心</option>
+              <option value="center_v">垂直中线对齐到主选中心</option>
+              <option value="same_w">宽度统一等于主选宽度</option>
+              <option value="same_h">高度统一等于主选高度</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bakCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bakRun">执行对齐</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bakClose").onclick = close;
+    mask.querySelector("#bakCancel").onclick = close;
+    mask.querySelector("#bakRun").onclick = () => {
+      const res = this.alignSelectionToKeyObject(mask.querySelector("#bakMode").value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴监控大屏高频布局：一键在画布顶部安全区等宽平分生成 3~6 张成组标准 KPI 指标卡片横条（单步撤销）
+   * @param {object} opts { count?: number, preset?: 'energy'|'finance'|'ops'|'blank', topY?: number, height?: number, gap?: number }
+   */
+  generateKpiStrip(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdIds: [] };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(480, Number(cfg.canvas?.width || cfg.width || 1280));
+    const count = Math.max(2, Math.min(6, Math.round(Number(opts.count || 4))));
+    const preset = ["energy", "finance", "ops", "blank"].includes(opts.preset) ? opts.preset : "energy";
+    const topY = Math.max(0, Math.min(300, Math.round(Number(opts.topY ?? 72))));
+    const cardH = Math.max(64, Math.min(180, Math.round(Number(opts.height || 96))));
+    const gap = Math.max(4, Math.min(32, Math.round(Number(opts.gap ?? 12))));
+    const padX = 16;
+
+    const presets = {
+      energy: [
+        { title: "实时总出力", unit: "MW", color: "#2563EB", val: 486.2 },
+        { title: "当日累计发电", unit: "MWh", color: "#0F766E", val: 5840.5 },
+        { title: "设备等效可用率", unit: "%", color: "#16A34A", val: 99.82 },
+        { title: "平均负荷率", unit: "%", color: "#0284C7", val: 76.4 },
+        { title: "越限告警数", unit: "条", color: "#DC2626", val: 2 },
+        { title: "新能源消纳率", unit: "%", color: "#7C3AED", val: 97.6 },
+      ],
+      finance: [
+        { title: "本期营业收入", unit: "万元", color: "#1D4ED8", val: 4820.5 },
+        { title: "综合毛利率", unit: "%", color: "#0F766E", val: 34.6 },
+        { title: "回款达成率", unit: "%", color: "#15803D", val: 96.2 },
+        { title: "成本节约额", unit: "万元", color: "#D97706", val: 318.0 },
+        { title: "净现金流", unit: "万元", color: "#0284C7", val: 1125.4 },
+        { title: "客户留存率", unit: "%", color: "#7C3AED", val: 94.8 },
+      ],
+      ops: [
+        { title: "核心服务可用性", unit: "%", color: "#16A34A", val: 99.98 },
+        { title: "P99 接口耗时", unit: "ms", color: "#2563EB", val: 42 },
+        { title: "在线节点数", unit: "台", color: "#0F766E", val: 128 },
+        { title: "待处置高危告警", unit: "项", color: "#DC2626", val: 0 },
+        { title: "日请求吞吐", unit: "万次", color: "#0284C7", val: 865.3 },
+        { title: "工单闭环率", unit: "%", color: "#7C3AED", val: 98.9 },
+      ],
+      blank: [
+        { title: "核心指标 1", unit: "", color: "#2563EB", val: 100 },
+        { title: "核心指标 2", unit: "", color: "#0F766E", val: 200 },
+        { title: "核心指标 3", unit: "", color: "#16A34A", val: 300 },
+        { title: "核心指标 4", unit: "", color: "#D97706", val: 400 },
+        { title: "核心指标 5", unit: "", color: "#0284C7", val: 500 },
+        { title: "核心指标 6", unit: "", color: "#7C3AED", val: 600 },
+      ],
+    };
+    const items = presets[preset].slice(0, count);
+    const totalAvail = Math.max(200, cw - padX * 2 - gap * (count - 1));
+    const cardW = Math.floor(totalAvail / count);
+
+    const ts = Date.now().toString(36);
+    const grpId = `grp_kpistrip_${ts}`;
+    let maxZ = Math.max(...(this.widgets || []).map((w) => Number(w.zIndex || 1)), 1);
+    const defKpiStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("kpi") || {}) : {};
+    const createdIds = [];
+
+    this.snapshot(`生成顶部 ${count} 列 KPI 指标卡横条`);
+    items.forEach((it, idx) => {
+      const id = `w_kstrip_${ts}_${idx}`;
+      const x = padX + idx * (cardW + gap);
+      const w = idx === count - 1 ? Math.max(cardW, cw - padX - x) : cardW;
+      this.widgets.push({
+        id,
+        type: "kpi",
+        title: it.title,
+        objectName: `kpiStrip_${idx + 1}_${ts.slice(-3)}`,
+        groupId: grpId,
+        x,
+        y: topY,
+        w,
+        h: cardH,
+        zIndex: ++maxZ,
+        style: {
+          ...defKpiStyle,
+          unit: it.unit,
+          color: it.color,
+          decimals: Number.isInteger(it.val) ? 0 : 1,
+          borderRadius: 8,
+        },
+        dataConfig: { staticValue: it.val },
+      });
+      createdIds.push(id);
+    });
+
+    this.selectedId = createdIds[0] || null;
+    this.multiSelected = new Set(createdIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已等宽生成 ${count} 张顶部 KPI 指标卡片`, "ok");
+    return { ok: true, groupId: grpId, count, createdIds };
+  }
+
+  /** 打开「一键生成顶部等宽 KPI 指标卡横条」弹窗 */
+  openKpiStripModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biKpiStripModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biKpiStripModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>一键生成顶部 KPI 指标卡横条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bksClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业指标预设</span>
+            <select id="bksPreset" class="input-sm">
+              <option value="energy" selected>能源电力运行（总出力/发电量/可用率/负荷率）</option>
+              <option value="finance">经营财务总览（营收/毛利率/回款率/降本）</option>
+              <option value="ops">系统运维监控（可用性/P99/节点数/告警）</option>
+              <option value="blank">空白通用 KPI 卡片占位</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>卡片数量</span>
+              <select id="bksCount" class="input-sm mono">
+                <option value="3">3 张卡片</option>
+                <option value="4" selected>4 张卡片</option>
+                <option value="5">5 张卡片</option>
+                <option value="6">6 张卡片</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>顶部起始位置 Y</span>
+              <select id="bksTopY" class="input-sm mono">
+                <option value="16">16 px（无顶栏）</option>
+                <option value="72" selected>72 px（紧接主标题栏）</option>
+                <option value="84">84 px</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bksCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bksRun">生成 KPI 横条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bksClose").onclick = close;
+    mask.querySelector("#bksCancel").onclick = close;
+    mask.querySelector("#bksRun").onclick = () => {
+      const res = this.generateKpiStrip({
+        preset: mask.querySelector("#bksPreset").value,
+        count: Number(mask.querySelector("#bksCount").value || 4),
+        topY: Number(mask.querySelector("#bksTopY").value || 72),
+      });
+      if (res.ok) close();
+    };
   }
 
   /**

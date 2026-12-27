@@ -19499,6 +19499,8 @@ export class DocDesigner {
       { id: "mask_doc_sensitive", label: "全文与表格敏感隐私信息一键脱敏 (手机/身份证/邮箱/IP)", kbd: "", kw: "脱敏 打码 隐私 手机号 身份证 邮箱 ip mask sensitive redact", run: () => this._openDocMaskSensitiveModal() },
       { id: "tbl_reverse_rows", label: "当前静态表格明细行一键上下反转 (保留表头与合计行)", kbd: "", kw: "表格 反转 行序 倒序 正序 reverse rows", run: () => this._runReverseActiveTableRows() },
       { id: "comments_summary_tbl", label: "一键汇总全文批注生成文末「审阅意见跟踪表」", kbd: "", kw: "批注 审阅 意见 汇总 跟踪表 comment review", run: () => this._insertCommentsSummaryTable() },
+      { id: "clear_doc_comments", label: "交付终稿前一键清理文档批注 (仅已关闭 / 清空全部)", kbd: "", kw: "批注 清空 删除 终稿 清理 审阅 clear delete comments", run: () => this._openClearCommentsModal() },
+      { id: "insert_checklist_tbl", label: "一键插入「上线 / 投运 / 交付验收核查清单表 (Checklist)」", kbd: "", kw: "核查 清单 验收 检查表 勾选 checklist acceptance", run: () => this._openChecklistModal() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
       { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
@@ -23967,6 +23969,252 @@ export class DocDesigner {
     mask.querySelector("#dmgCancel").onclick = close;
     mask.querySelector("#dmgRun").onclick = () => {
       const res = this._insertMetricGlossaryTable({ preset: mask.querySelector("#dmgPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word「审阅 → 删除文档中的所有批注」：支持按模式清理已关闭批注或清空全文与块级全部残留批注（单步撤销）
+   * @param {"resolved"|"all"} mode
+   */
+  _clearAllDocumentComments(mode = "resolved") {
+    if (!this.config) return { ok: false, removedCount: 0, remainingCount: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法清理批注", "warn");
+      return { ok: false, removedCount: 0, remainingCount: 0 };
+    }
+    const isAll = mode === "all";
+    const blks = this.config.blocks || [];
+    let toRemove = 0;
+    let remaining = 0;
+    const countArr = (arr) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((cm) => {
+        if (!cm) return;
+        if (isAll || cm.resolved) toRemove++;
+        else remaining++;
+      });
+    };
+    blks.forEach((b) => countArr(b?.comments));
+    countArr(this.config.comments);
+
+    if (!toRemove) {
+      showToast(isAll ? "当前文档暂无任何批注可清空" : "当前文档暂无已关闭的批注需要清理", "info");
+      return { ok: true, removedCount: 0, remainingCount: remaining };
+    }
+
+    this._pushUndo?.(isAll ? `清空全文全部批注 (${toRemove} 条)` : `清理已关闭批注 (${toRemove} 条)`);
+    blks.forEach((b) => {
+      if (!b || !Array.isArray(b.comments)) return;
+      b.comments = isAll ? [] : b.comments.filter((cm) => cm && !cm.resolved);
+    });
+    if (Array.isArray(this.config.comments)) {
+      this.config.comments = isAll ? [] : this.config.comments.filter((cm) => cm && !cm.resolved);
+    }
+    this.renderStage?.();
+    showToast(`已清理 ${toRemove} 条批注${remaining ? `（保留 ${remaining} 条待处理批注）` : ""}`, "ok");
+    return { ok: true, removedCount: toRemove, remainingCount: remaining };
+  }
+
+  /** 打开「交付终稿前一键清理文档批注」高危确认弹窗（默认聚焦取消项） */
+  _openClearCommentsModal() {
+    if (!this.config) return;
+    const blks = this.config.blocks || [];
+    let totalCnt = 0;
+    let resolvedCnt = 0;
+    const scan = (arr) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((cm) => {
+        if (!cm) return;
+        totalCnt++;
+        if (cm.resolved) resolvedCnt++;
+      });
+    };
+    blks.forEach((b) => scan(b?.comments));
+    scan(this.config.comments);
+
+    const old = document.getElementById("docClearCommentsModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docClearCommentsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>清理文档审阅批注 (共 ${totalCnt} 条)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dccClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>清理范围</span>
+            <select id="dccMode" class="input-sm">
+              <option value="resolved" selected>仅清理已关闭批注 (${resolvedCnt} 条)</option>
+              <option value="all">清空文档全部残留批注 (${totalCnt} 条，含待处理)</option>
+            </select>
+          </label>
+          <div id="dccDangerWarn" style="display:none;padding:6px 8px;border-radius:4px;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;">
+            将永久移除全文所有块级与文档级批注，请确认已归档审阅意见（执行后可 Ctrl+Z 撤销）。
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dccCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dccRun">执行清理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const modeSel = mask.querySelector("#dccMode");
+    const warnEl = mask.querySelector("#dccDangerWarn");
+    const runBtn = mask.querySelector("#dccRun");
+    const cancelBtn = mask.querySelector("#dccCancel");
+    const syncUi = () => {
+      const isAll = modeSel.value === "all";
+      warnEl.style.display = isAll ? "block" : "none";
+      runBtn.textContent = isAll ? "确认清空全部" : "清理已关闭";
+      runBtn.className = isAll ? "btn btn-xs btn-danger" : "btn btn-xs btn-primary";
+      if (isAll) cancelBtn.focus();
+    };
+    modeSel.onchange = syncUi;
+    syncUi();
+    cancelBtn.focus();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dccClose").onclick = close;
+    cancelBtn.onclick = close;
+    runBtn.onclick = () => {
+      const res = this._clearAllDocumentComments(modeSel.value);
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴工程/运维/发布标准交付件：一键插入带 ☐ 勾选框的「验收核查清单表 (Checklist)」（单步撤销）
+   * @param {object} opts { preset?: 'release'|'safety'|'delivery' }
+   */
+  _insertChecklistTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入核查清单表", "warn");
+      return { ok: false };
+    }
+    const preset = ["release", "safety", "delivery"].includes(opts.preset) ? opts.preset : "release";
+    const tplMap = {
+      release: {
+        title: "系统上线发布前核查清单",
+        rows: [
+          ["全量自动化回归测试", "核心单元测试与端到端用例 100% 通过，零阻断缺陷", "待核查", "测试负责人"],
+          ["数据库备份与回滚预案", "完成生产库快照备份，应急回滚脚本已演练通过", "待核查", "运维负责人"],
+          ["配置与密钥安全检查", "无明文调试密钥残留，环境变量与权限最小化", "待核查", "安全专责"],
+          ["监控告警与日志验活", "关键指标看板与阈值告警通道联调验证正常", "待核查", "值班专责"],
+        ],
+      },
+      safety: {
+        title: "一次设备投运安全核查清单",
+        rows: [
+          ["绝缘与耐压试验报告", "各项交接试验数据满足国标规程并签字归档", "待核查", "试验班组"],
+          ["继电保护定值核对", "保护定值单与现场装置实际整定值逐项核对一致", "待核查", "继保专责"],
+          ["五防闭锁与接地检查", "防误操作闭锁逻辑完好，临时接地线已全部拆除", "待核查", "运行值长"],
+          ["调度通讯与四遥联调", "遥测/遥信/遥控/遥调通道对点准确率 100%", "待核查", "自动化专责"],
+        ],
+      },
+      delivery: {
+        title: "正式报告终稿交付核查清单",
+        rows: [
+          ["未完稿占位符清零", "全文及表格无 TODO / TBD / 待定 / 请填写残留", "待核查", "编制人"],
+          ["目录、图表编号与引用", "目录页码已刷新，图/表题注连续无跳号错号", "待核查", "校核人"],
+          ["数据口径与勾稽核对", "正文引用数值与附表汇总合计数完全一致", "待核查", "审核人"],
+          ["敏感脱敏与批注清理", "对外隐私信息已脱敏，内部审阅批注已归档清空", "待核查", "批准人"],
+        ],
+      },
+    };
+    const tpl = tplMap[preset];
+    const hdrs = ["核对", "核查项", "验收标准", "结论", "责任人"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const vals = ["☐", ...row];
+      vals.forEach((v, ci) => {
+        const st = { align: (ci === 0 || ci >= 3) ? "center" : "left", border: true };
+        if (ci === 1) st.bold = true;
+        if (zebra) st.bg = zebra;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_chk_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_chk_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: 5,
+        colWidths: { "0": 46, "1": 152, "2": 244, "3": 88, "4": 90 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset };
+  }
+
+  /** 打开「一键插入验收核查清单表 (Checklist)」弹窗 */
+  _openChecklistModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docChecklistModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docChecklistModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入验收核查清单表 (Checklist)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dckClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>核查清单场景预设</span>
+            <select id="dckPreset" class="input-sm">
+              <option value="release" selected>系统上线发布前核查清单</option>
+              <option value="safety">一次设备投运安全核查清单</option>
+              <option value="delivery">正式报告终稿交付核查清单</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dckCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dckRun">插入清单表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dckClose").onclick = close;
+    mask.querySelector("#dckCancel").onclick = close;
+    mask.querySelector("#dckRun").onclick = () => {
+      const res = this._insertChecklistTable({ preset: mask.querySelector("#dckPreset").value });
       if (res.ok) close();
     };
   }

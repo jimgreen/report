@@ -10024,6 +10024,233 @@ console.log("ROUND45_NODE_PASS");
     assert "能源电力核心指标口径说明表" in html_s and "SCADA / EMS" in html_s
 
 
+def test_round46_qt_alignkey_kpistrip_sheet_quad_len_and_doc_clrcmt_chklist_e2e():
+    """第 46 轮：验证 Qt 关键对象对齐与 KPI 横条生成、Excel 四象限打标与 =LEN 校验、Word 批注清理与核查清单端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 关键对象精准对齐 + 一键生成顶部等宽 KPI 指标卡横条
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 46,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [{
+      name: "主控",
+      widgets: [
+        { id: "w_key", type: "kpi", title: "锚点卡", x: 150, y: 220, w: 220, h: 110 },
+        { id: "w_b", type: "kpi", title: "从卡B", x: 400, y: 360, w: 180, h: 90 },
+        { id: "w_c", type: "kpi", title: "从卡C", x: 650, y: 480, w: 160, h: 80 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "w_key";
+scr.multiSelected = new Set(["w_key", "w_b", "w_c"]);
+const al = scr.alignSelectionToKeyObject("left");
+assert.equal(al.ok, true);
+assert.equal(al.alignedCount, 2);
+assert.equal(scr.widgets[0].x, 150); // 锚点不动
+assert.equal(scr.widgets[1].x, 150);
+assert.equal(scr.widgets[2].x, 150);
+const aw = scr.alignSelectionToKeyObject("same_w");
+assert.equal(aw.ok, true);
+assert.equal(scr.widgets[1].w, 220);
+assert.equal(scr.widgets[2].w, 220);
+
+const ks = scr.generateKpiStrip({ preset: "energy", count: 4, topY: 72, height: 96, gap: 12 });
+assert.equal(ks.ok, true);
+assert.equal(ks.createdIds.length, 4);
+const stripCards = scr.widgets.filter((w) => ks.createdIds.includes(w.id));
+assert.equal(stripCards[0].x, 16);
+assert.equal(stripCards[0].y, 72);
+assert.equal(stripCards[0].style.unit, "MW");
+assert.equal(stripCards[3].x + stripCards[3].w, 1280 - 16); // 右边精准齐平安全边距
+
+// 2. Excel 四象限打标 + 文本字符长度 (=LEN) 超长风险校验
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 46,
+  config: {
+    sheets: [{
+      name: "资产组合",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "项目名称" }, "0,1": { value: "规模" }, "0,2": { value: "增速" },
+        "1,0": { value: "光伏一期" }, "1,1": { value: 200 },    "1,2": { value: 30 },
+        "2,0": { value: "风电二期超长名称测试字符串" }, "2,1": { value: 180 }, "2,2": { value: 5 },
+        "3,0": { value: "储能三期" }, "3,1": { value: 40 },     "3,2": { value: 28 },
+        "4,0": { value: "旧站" },     "4,1": { value: 20 },     "4,2": { value: 2 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 2 };
+const qc = rpt._addQuadrantClassifyColumn({ xCol: 1, yCol: 2, splitBy: "median", labelPreset: "bcg" });
+assert.equal(qc.ok, true);
+assert.equal(qc.count, 4);
+assert.equal(rpt.sheet.cells["1,3"].value, "明星 (高X高Y)");
+assert.equal(rpt.sheet.cells["2,3"].value, "金牛 (高X低Y)");
+assert.equal(rpt.sheet.cells["3,3"].value, "问题 (低X高Y)");
+assert.equal(rpt.sheet.cells["4,3"].value, "瘦狗 (低X低Y)");
+
+// 对第 0 列项目名称做 8 字符上限校验
+rpt.sel = { r1: 0, c1: 0, r2: 4, c2: 3 };
+const tl = rpt._addTextLengthAuditColumn({ maxLen: 8 });
+assert.equal(tl.ok, true);
+assert.equal(tl.totalRows, 4);
+assert.equal(tl.overCount, 1);
+assert.equal(rpt.sheet.cells["2,4"].value, "=LEN(A3)");
+assert.equal(rpt.sheet.cells["2,4"].style.bg, "#FEE2E2");
+assert.ok(String(rpt.sheet.cells["2,4"].comment || "").includes("超出上限 8"));
+
+// 3. Word 批注清理（先清已关闭，再清空全部）+ 验收核查清单表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  comments: [{ author: "审校", text: "全文已核", resolved: true }],
+  blocks: [
+    {
+      id: "p1", type: "paragraph", text: "测试段落",
+      comments: [
+        { author: "甲", text: "已修改关闭", resolved: true },
+        { author: "乙", text: "待进一步核实", resolved: false },
+      ],
+    },
+  ],
+};
+const cc1 = doc._clearAllDocumentComments("resolved");
+assert.equal(cc1.ok, true);
+assert.equal(cc1.removedCount, 2);
+assert.equal(cc1.remainingCount, 1);
+assert.equal(doc.config.blocks[0].comments.length, 1);
+assert.equal(doc.config.comments.length, 0);
+
+const cc2 = doc._clearAllDocumentComments("all");
+assert.equal(cc2.ok, true);
+assert.equal(cc2.removedCount, 1);
+assert.equal(doc.config.blocks[0].comments.length, 0);
+
+const ck = doc._insertChecklistTable({ preset: "delivery" });
+assert.equal(ck.ok, true);
+const ckTbl = doc.config.blocks.find((b) => b.id === ck.tableId);
+assert.equal(ckTbl.staticGrid.rows, 5);
+assert.equal(ckTbl.staticGrid.cols, 5);
+assert.equal(Array.isArray(ckTbl.staticGrid.colWidths), false);
+assert.equal(ckTbl.staticGrid.cells["1,0"].display, "☐");
+
+// 4. 三端命令面板均收录第 46 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("align_key_object") && scrIds.includes("gen_kpi_strip"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("quadrant_classify") && shIds.includes("text_len_audit"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("clear_doc_comments") && docIds.includes("insert_checklist_tbl"));
+
+console.log("ROUND46_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-46 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND46_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：=LEN 公式精确求值 + 超长批注反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "长度核查",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "名称"}, "0,1": {"value": "字符数"},
+                "1,0": {"value": "风电二期超长名称测试"},
+                "1,1": {"value": "=LEN(A2)", "comment": "超出上限 8 字符", "style": {"format": "number0", "bg": "#FEE2E2"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert int(float(ws["B2"].value)) == 10
+    assert ws["B2"].comment is not None and "超出上限 8" in ws["B2"].comment.text
+
+    # 6. Word 验收核查清单双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_ck", "type": "table", "title": "正式报告终稿交付核查清单", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 46, "1": 152, "2": 244, "3": 88, "4": 90},
+                "cells": {
+                    "0,0": {"display": "核对"}, "0,1": {"display": "核查项"}, "0,2": {"display": "验收标准"}, "0,3": {"display": "结论"}, "0,4": {"display": "责任人"},
+                    "1,0": {"display": "☐"}, "1,1": {"display": "未完稿占位符清零"}, "1,2": {"display": "全文无 TODO/TBD 残留"}, "1,3": {"display": "待核查"}, "1,4": {"display": "编制人"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round46_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 正式报告终稿交付核查清单" in xml_s and "☐" in xml_s and "未完稿占位符清零" in xml_s
+    html_s = export_document_to_html(d_out, title="round46_doc").decode("utf-8")
+    assert "正式报告终稿交付核查清单" in html_s and "☐" in html_s
+
+
+
 
 
 

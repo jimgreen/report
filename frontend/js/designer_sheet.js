@@ -15278,6 +15278,8 @@ export class SheetDesigner {
       { id: "expand_date_dims", label: "选区日期列一键展开「年 / 季度 / 月 / 星期」时间维度列", kbd: "", kw: "日期 拆分 年份 季度 月份 星期 维度 date expand quarter weekday", run: () => this._openDateDimensionsModal() },
       { id: "cagr_growth_cols", label: "两列一键派生「区间累计增幅 + 期均复合增速 (CAGR)」", kbd: "", kw: "复合增速 年均增长 cagr 累计增幅 多年 growth power", run: () => this._openCagrModal() },
       { id: "sheet_error_audit", label: "工作表 / 全工作簿公式错误与除零风险一键排查定位", kbd: "", kw: "错误 检查 排查 除零 报错 括号 error audit div0 ref", run: () => this._openSheetErrorAuditModal() },
+      { id: "quadrant_classify", label: "两列双维交叉「四象限自动打标 (BCG / 优先级)」列", kbd: "", kw: "四象限 波士顿 bcg 明星 金牛 分类 矩阵 打标 quadrant", run: () => this._openQuadrantClassifyModal() },
+      { id: "text_len_audit", label: "选区文本「字符长度公式 (=LEN) 与超长截断风险校验」列", kbd: "", kw: "长度 字符 len 超长 截断 校验 字段 varchar audit", run: () => this._openTextLengthAuditModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -20433,6 +20435,299 @@ export class SheetDesigner {
     mask.querySelector("#seaClose").onclick = close;
     mask.querySelector("#seaOk").onclick = close;
     mask.querySelector("#seaRescan").onclick = runScan;
+  }
+
+  /**
+   * 借鉴 BCG 波士顿矩阵与双维优先级分析：以选区两列（X 轴规模/出力、Y 轴增速/效率）按中位数或均值自动划分四象限，
+   * 在右侧派生四色分类标签列并在表头批注记录切分阈值（单步撤销）
+   * @param {object} opts { xCol?, yCol?, splitBy?: 'median'|'mean', labelPreset?: 'bcg'|'priority'|'quad', header?: string }
+   */
+  _addQuadrantClassifyColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, count: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法生成四象限分类列", "warn");
+      return { ok: false, count: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const xCol = Number.isInteger(opts.xCol) ? opts.xCol : c1;
+    const yCol = Number.isInteger(opts.yCol) ? opts.yCol : (c2 >= c1 + 1 ? c2 : c1 + 1);
+    if (xCol === yCol || r2 < r1) {
+      showToast("请先框选至少 2 列数值指标（X 轴与 Y 轴）再生成四象限分类", "info");
+      return { ok: false, count: 0 };
+    }
+    const splitBy = opts.splitBy === "mean" ? "mean" : "median";
+    const preset = ["bcg", "priority", "quad"].includes(opts.labelPreset) ? opts.labelPreset : "bcg";
+    const header = String(opts.header || "四象限分类").trim() || "四象限分类";
+    const dstCol = Math.max(c2, xCol, yCol) + 1;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const pts = [];
+    for (let r = r1; r <= r2; r++) {
+      const xn = parseN(cells[`${r},${xCol}`]?.value);
+      const yn = parseN(cells[`${r},${yCol}`]?.value);
+      if (xn !== null && yn !== null) pts.push({ r, x: xn, y: yn });
+    }
+    if (pts.length < 2) {
+      showToast("所选两列至少需要 2 行有效配对数值才可划分四象限", "info");
+      return { ok: false, count: 0 };
+    }
+
+    const calcCut = (arr) => {
+      if (splitBy === "mean") return arr.reduce((a, b) => a + b, 0) / arr.length;
+      const sorted = [...arr].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    };
+    const cutX = calcCut(pts.map((p) => p.x));
+    const cutY = calcCut(pts.map((p) => p.y));
+
+    const labelSets = {
+      bcg: { hh: "明星 (高X高Y)", hl: "金牛 (高X低Y)", lh: "问题 (低X高Y)", ll: "瘦狗 (低X低Y)" },
+      priority: { hh: "高优重点", hl: "稳健维持", lh: "潜力培育", ll: "观察淘汰" },
+      quad: { hh: "第一象限 (++)", hl: "第四象限 (+-)", lh: "第二象限 (-+)", ll: "第三象限 (--)" },
+    };
+    const labels = labelSets[preset];
+    const styles = {
+      hh: { bg: "#DCFCE7", color: "#14532D", bold: true },
+      hl: { bg: "#DBEAFE", color: "#1E3A8A", bold: true },
+      lh: { bg: "#FEF3C7", color: "#92400E", bold: true },
+      ll: { bg: "#FEE2E2", color: "#B91C1C", bold: true },
+    };
+
+    this.snapshot(`派生四象限分类列 (${pts.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const hdrRow = !pts.some((p) => p.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value ? r1 - 1 : -1);
+    const note = `四象限切分 (${splitBy === "mean" ? "均值" : "中位数"}): ${colToLetters(xCol)} ≥ ${cutX.toFixed(2)}, ${colToLetters(yCol)} ≥ ${cutY.toFixed(2)}`;
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        comment: note,
+        style: { ...(cells[`${hdrRow},${xCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    const counts = { hh: 0, hl: 0, lh: 0, ll: 0 };
+    pts.forEach(({ r, x, y }) => {
+      const k = (x >= cutX ? "h" : "l") + (y >= cutY ? "h" : "l");
+      counts[k]++;
+      cells[`${r},${dstCol}`] = {
+        value: labels[k],
+        style: { align: "center", border: true, format: "text", ...styles[k] },
+      };
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${pts.length} 行四象限打标（${note}）`, "ok");
+    return { ok: true, dstCol, count: pts.length, cutX, cutY, counts };
+  }
+
+  /** 打开「双维交叉四象限自动打标」弹窗 */
+  _openQuadrantClassifyModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const maxCol = Math.max(c2, (this.sheet.cols || 10) - 1);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= Math.min(maxCol, 30); c++) {
+      const h = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+    }
+    const defX = c1;
+    const defY = c2 > c1 ? c2 : Math.min(c1 + 1, maxCol);
+    const old = document.getElementById("sheetQuadrantModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetQuadrantModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>双维交叉四象限自动打标 (BCG / 优先级)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sqcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>X 轴列（规模/出力）</span>
+              <select id="sqcX" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defX ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>Y 轴列（增速/效率）</span>
+              <select id="sqcY" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defY ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>切分基准</span>
+              <select id="sqcSplit" class="input-sm">
+                <option value="median" selected>中位数切分（抗极值）</option>
+                <option value="mean">算术均值切分</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>分类标签风格</span>
+              <select id="sqcPreset" class="input-sm">
+                <option value="bcg" selected>明星 / 金牛 / 问题 / 瘦狗</option>
+                <option value="priority">高优重点 / 稳健 / 潜力 / 观察</option>
+                <option value="quad">第一 ~ 第四象限</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>新列标题</span>
+            <input id="sqcHdr" class="input-sm" value="四象限分类" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sqcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sqcRun">生成分类列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sqcClose").onclick = close;
+    mask.querySelector("#sqcCancel").onclick = close;
+    mask.querySelector("#sqcRun").onclick = () => {
+      const res = this._addQuadrantClassifyColumn({
+        xCol: Number(mask.querySelector("#sqcX").value),
+        yCol: Number(mask.querySelector("#sqcY").value),
+        splitBy: mask.querySelector("#sqcSplit").value,
+        labelPreset: mask.querySelector("#sqcPreset").value,
+        header: mask.querySelector("#sqcHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴数据入库/系统模板限长核查：在选区首列右侧派生动态公式 =LEN(A2)，
+   * 自动对超过 maxLen 字符上限的单元格醒目红底标亮并附批注提示超长字数（单步撤销）
+   * @param {object} opts { maxLen?: number, header?: string }
+   */
+  _addTextLengthAuditColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, totalRows: 0, overCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法生成字符长度校验列", "warn");
+      return { ok: false, totalRows: 0, overCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const maxLen = Math.max(1, Math.min(2000, Math.round(Number(opts.maxLen || 32))));
+    const header = String(opts.header || `字符数(≤${maxLen})`).trim() || "字符数";
+    const srcL = colToLetters(srcCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const startR = r1 === 0 && r2 > 0 ? 1 : r1;
+    const rowsHit = [];
+    for (let r = startR; r <= r2; r++) {
+      const raw = cells[`${r},${srcCol}`]?.value;
+      if (raw === undefined || raw === null) continue;
+      const s = String(raw);
+      if (!s.trim()) continue;
+      rowsHit.push({ r, len: s.length });
+    }
+    if (!rowsHit.length) {
+      showToast("选区首列未检测到非空单元格", "info");
+      return { ok: false, totalRows: 0, overCount: 0 };
+    }
+
+    this.snapshot(`派生字符长度校验列 (上限 ${maxLen} 字 · ${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    if (startR > r1) {
+      cells[`${r1},${dstCol}`] = {
+        value: header,
+        style: { ...(cells[`${r1},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    let overCount = 0;
+    rowsHit.forEach(({ r, len }) => {
+      const isOver = len > maxLen;
+      if (isOver) overCount++;
+      const cellObj = {
+        value: `=LEN(${srcL}${r + 1})`,
+        style: {
+          format: "number0",
+          align: "right",
+          border: true,
+          ...(isOver ? { bg: "#FEE2E2", color: "#B91C1C", bold: true } : { color: "#15803D" }),
+        },
+      };
+      if (isOver) cellObj.comment = `超出上限 ${maxLen} 字符（当前 ${len} 字，超长 ${len - maxLen} 字）`;
+      cells[`${r},${dstCol}`] = cellObj;
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`字符长度校验完成：共 ${rowsHit.length} 行，超长 ${overCount} 行（上限 ${maxLen} 字）`, overCount ? "warn" : "ok");
+    return { ok: true, dstCol, totalRows: rowsHit.length, overCount, maxLen };
+  }
+
+  /** 打开「选区文本字符长度 (=LEN) 与超长风险校验」弹窗 */
+  _openTextLengthAuditModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetTextLenModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTextLenModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>文本字符长度 (=LEN) 与超长校验</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stlClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>常用长度阈值预设</span>
+            <select id="stlPreset" class="input-sm">
+              <option value="16">16 字符（短编码 / 名称）</option>
+              <option value="32" selected>32 字符（VARCHAR(32) 常规字段）</option>
+              <option value="64">64 字符（标题 / 摘要）</option>
+              <option value="100">100 字符（备注说明）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>自定义最大允许字符数</span>
+            <input id="stlMax" type="number" min="1" max="2000" class="input-sm mono" value="32" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stlCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stlRun">生成长度校验列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const presetSel = mask.querySelector("#stlPreset");
+    const maxInp = mask.querySelector("#stlMax");
+    presetSel.onchange = () => { maxInp.value = presetSel.value; };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stlClose").onclick = close;
+    mask.querySelector("#stlCancel").onclick = close;
+    mask.querySelector("#stlRun").onclick = () => {
+      const res = this._addTextLengthAuditColumn({ maxLen: Number(maxInp.value || 32) });
+      if (res.ok) close();
+    };
   }
 
   /**
