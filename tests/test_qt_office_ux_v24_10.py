@@ -10250,6 +10250,253 @@ console.log("ROUND46_NODE_PASS");
     assert "正式报告终稿交付核查清单" in html_s and "☐" in html_s
 
 
+def test_round47_qt_filterbar_themepage_sheet_aging_tagfreq_and_doc_conf_align_e2e():
+    """第 47 轮：验证 Qt 筛选条件栏与主题变体副页克隆、Excel 工期账龄分档与多标签频次统计、Word 保密声明框与静态表格智能对齐端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 顶部筛选条件栏 + 克隆为深色/浅色主题副页
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderPageTabs = () => {};
+scr.dashboard = {
+  id: 47,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    vars: {},
+    interactions: [],
+    pages: [{
+      name: "综合总览",
+      widgets: [
+        { id: "ch_main", type: "line", title: "负荷曲线", objectName: "chLoad", x: 20, y: 140, w: 600, h: 300, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const fb = scr.generateFilterBar({ preset: "ops", topY: 70, theme: "dark" });
+assert.equal(fb.ok, true);
+assert.equal(fb.createdIds.length, 6);
+assert.equal(scr.dashboard.config.vars.timeRange, "今日");
+assert.equal(scr.dashboard.config.vars.area, "全网");
+assert.equal(fb.wireCount, 3); // 1 reset_vars + 2 refresh_widget
+
+// 克隆为浅色打印汇报版副页
+const cp = scr.clonePageWithThemeVariant("light", "综合总览 · 打印版");
+assert.equal(cp.ok, true);
+assert.equal(cp.pageIdx, 1);
+assert.equal(cp.widgetCount, 7);
+assert.equal(cp.interactionCount, 3);
+assert.equal(scr.pages[1].bgColor, "#F1F5F9");
+const clonedChart = scr.pages[1].widgets.find((w) => w.type === "line");
+assert.equal(clonedChart.style.cardBg, "#FFFFFF");
+assert.equal(clonedChart.objectName, "chLoad_lt");
+
+// 2. Excel 日期差工期/账龄分档 + 多标签拆分频次统计新表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 47,
+  config: {
+    sheets: [{
+      name: "应收账款",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "客户" }, "0,1": { value: "开票日" },     "0,2": { value: "故障标签" },
+        "1,0": { value: "甲" },   "1,1": { value: "2026-12-10" }, "1,2": { value: "过热, 异响, 漏油" },
+        "2,0": { value: "乙" },   "2,1": { value: "2026-11-01" }, "2,2": { value: "过热；漏油" },
+        "3,0": { value: "丙" },   "3,1": { value: "2026-08-01" }, "3,2": { value: "过热、振动" },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+const ag = rpt._addDateDiffAgingColumns({ mode: "vs_ref", startCol: 1, refDate: "2026-12-28", includeAging: true });
+assert.equal(ag.ok, true);
+assert.equal(ag.rowCount, 3);
+assert.equal(ag.over90Count, 1);
+assert.equal(rpt.sheet.cells["1,2"].value, 18); // 注意：选中 c1=1,c2=1，写入列 2/3，我们先对 c2=2 做标签测试或移到新表
+assert.equal(rpt.sheet.cells["1,3"].value, "0~30天");
+assert.equal(rpt.sheet.cells["2,3"].value, "31~60天");
+assert.equal(rpt.sheet.cells["3,3"].value, "90天以上");
+assert.equal(rpt.sheet.cells["3,3"].style.bg, "#FEE2E2");
+
+// 在独立表验证多标签拆分频次统计
+rpt.report.config.sheets.push({
+  name: "缺陷标签表",
+  rows: 6, cols: 3,
+  cells: {
+    "0,0": { value: "缺陷标签" },
+    "1,0": { value: "过热, 异响, 漏油" },
+    "2,0": { value: "过热；漏油" },
+    "3,0": { value: "过热、振动" },
+  },
+});
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 0, c1: 0, r2: 3, c2: 0 };
+const tf = rpt._buildTagFrequencySheet({ sepMode: "auto", skipHeader: true });
+assert.equal(tf.ok, true);
+assert.equal(tf.tagCount, 4);
+assert.equal(tf.recordCount, 3);
+assert.equal(tf.topTag, "过热");
+assert.equal(tf.topCount, 3);
+assert.equal(rpt.sheet.name, "标签频次统计");
+assert.equal(rpt.sheet.cells["1,1"].value, "过热");
+assert.equal(rpt.sheet.cells["1,2"].value, 3);
+assert.equal(rpt.sheet.cells["1,3"].value, 1);
+
+// 3. Word 保密等级声明框 + 静态表格智能对齐规整
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "pb0", type: "pagebreak" },
+    {
+      id: "t1", type: "table", title: "经营明细表",
+      staticGrid: {
+        rows: 3, cols: 4, colWidths: { "0": 60, "1": 200, "2": 120, "3": 120 },
+        cells: {
+          "0,0": { display: "序号" }, "0,1": { display: "项目说明" }, "0,2": { display: "金额" },      "0,3": { display: "达成率" },
+          "1,0": { display: "1" },    "1,1": { display: "东区技改项目" }, "1,2": { display: "1,280.50" }, "1,3": { display: "98.5%" },
+          "2,0": { display: "2" },    "2,1": { display: "西区储能工程" }, "2,2": { display: "¥640.00" },  "2,3": { display: "102.0%" },
+        },
+      },
+    },
+  ],
+};
+const cf = doc._insertConfidentialityNotice({ level: "secret", owner: "战略运营部", position: "after_cover" });
+assert.equal(cf.ok, true);
+assert.equal(cf.insertIndex, 1); // 紧接封面分页符之后
+const confBlk = doc.config.blocks[1];
+assert.equal(confBlk.type, "callout");
+assert.ok(confBlk.text.includes("商业秘密") && confBlk.text.includes("战略运营部"));
+
+const aln = doc._normalizeStaticTableAlignment("all");
+assert.equal(aln.ok, true);
+const sg = doc.config.blocks[2].staticGrid;
+assert.equal(sg.cells["0,1"].style.align, "center"); // 表头居中
+assert.equal(sg.cells["1,0"].style.align, "center"); // 序号居中
+assert.equal(sg.cells["1,1"].style.align, "left");   // 文本说明左齐
+assert.equal(sg.cells["1,2"].style.align, "right");  // 金额右齐
+assert.equal(sg.cells["1,3"].style.align, "right");  // 百分比右齐
+
+// 4. 三端命令面板均收录第 47 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_filter_bar") && scrIds.includes("clone_theme_page"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("date_diff_aging") && shIds.includes("tag_freq_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("insert_confidentiality") && docIds.includes("norm_tbl_align"));
+
+console.log("ROUND47_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-47 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND47_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：标签频次统计表 SUM 公式与百分占比反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "标签频次统计",
+            "rows": 4, "cols": 4,
+            "cells": {
+                "0,0": {"value": "排名"}, "0,1": {"value": "标签"}, "0,2": {"value": "频次"}, "0,3": {"value": "占比"},
+                "1,0": {"value": 1}, "1,1": {"value": "过热"}, "1,2": {"value": 3}, "1,3": {"value": 1.0, "style": {"format": "percent_ratio"}},
+                "2,0": {"value": 2}, "2,1": {"value": "漏油"}, "2,2": {"value": 2}, "2,3": {"value": 0.6667, "style": {"format": "percent_ratio"}},
+                "3,0": {"value": "汇总"}, "3,2": {"value": "=SUM(C2:C3)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert int(float(ws["C4"].value)) == 5
+    assert ws["B2"].value == "过热"
+
+    # 6. Word 保密声明框 + 智能对齐静态表双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "c1", "type": "callout", "text": "【商业秘密（CONFIDENTIAL）】归口部门：战略运营部"},
+            {
+                "id": "t1", "type": "table", "title": "经营明细表", "autoCaption": True,
+                "staticGrid": {
+                    "rows": 2, "cols": 3, "colWidths": {"0": 60, "1": 220, "2": 140},
+                    "cells": {
+                        "0,0": {"display": "序号", "style": {"align": "center"}},
+                        "0,1": {"display": "项目", "style": {"align": "center"}},
+                        "0,2": {"display": "金额", "style": {"align": "center"}},
+                        "1,0": {"display": "1", "style": {"align": "center"}},
+                        "1,1": {"display": "东区技改项目", "style": {"align": "left"}},
+                        "1,2": {"display": "1,280.50", "style": {"align": "right"}},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round47_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "商业秘密（CONFIDENTIAL）" in xml_s and "1,280.50" in xml_s and "表 1 · 经营明细表" in xml_s
+    html_s = export_document_to_html(d_out, title="round47_doc").decode("utf-8")
+    assert "商业秘密（CONFIDENTIAL）" in html_s and "text-align:right" in html_s.replace(" ", "")
+
+
+
 
 
 

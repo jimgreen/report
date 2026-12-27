@@ -5654,6 +5654,8 @@ export class ScreenDesigner {
       { id: "gen_status_bar", label: "一键生成底部标准 QStatusBar 状态栏 (灯/变量/时钟)", kbd: "", kw: "状态栏 底部 时钟 指示灯 statusbar qstatusbar", run: () => this.generateStatusBar() },
       { id: "gen_header_banner", label: "一键生成顶部「标准指挥主标题栏」 (标题/副标/时钟)", kbd: "", kw: "标题栏 顶部 横幅 时钟 主标题 banner header", run: () => this.openHeaderBannerModal() },
       { id: "gen_kpi_strip", label: "一键生成顶部等宽「N 列 KPI 指标卡横条」 (3~6 卡)", kbd: "", kw: "kpi 指标卡 横条 看板 顶部 等宽 卡片 strip metrics", run: () => this.openKpiStripModal() },
+      { id: "gen_filter_bar", label: "一键生成顶部「多维度筛选条件栏」 (自动注册变量与联动)", kbd: "", kw: "筛选 条件栏 查询 下拉 搜索 过滤 重置 filter bar toolbar", run: () => this.openFilterBarModal() },
+      { id: "clone_theme_page", label: "当前子页一键克隆为「深色指挥 / 浅色打印」主题副页", kbd: "", kw: "克隆 副页 深色 浅色 打印 换肤 主题 clone theme page", run: () => this.openCloneThemePageModal() },
       { id: "align_key_object", label: "以主选组件为锚点「关键对象精准对齐」 (Align to Key)", kbd: "", kw: "对齐 关键对象 主选 锚点 边线 中心 align key object", run: () => this.openAlignToKeyModal() },
       { id: "snippet_io", label: "选中组件模板片段 JSON 跨大屏导出 / 导入 (含联动)", kbd: "", kw: "片段 模板 导出 导入 复用 跨大屏 json snippet", run: () => this.openSnippetIoModal() },
       { id: "gen_help_dlg", label: "一键生成本页「操作指南弹窗」与右上角帮助按钮", kbd: "", kw: "帮助 操作指南 弹窗 说明书 f1 help dialog", run: () => this.generateHelpOverlayDialog() },
@@ -10467,6 +10469,390 @@ export class ScreenDesigner {
         count: Number(mask.querySelector("#bksCount").value || 4),
         topY: Number(mask.querySelector("#bksTopY").value || 72),
       });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴企业级 BI / SCADA 顶部查询工具栏：一键生成成组多维度筛选条件栏（底座 + 双下拉 + 关键字框 + 查询/重置按钮），
+   * 自动注册缺失的 config.vars 内存变量并自动连线本页全部数据图表/表格刷新与重置，单步撤销
+   * @param {object} opts { preset?: 'ops'|'finance', topY?: number, theme?: 'light'|'dark' }
+   */
+  generateFilterBar(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdIds: [] };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(640, Number(cfg.canvas?.width || cfg.width || 1280));
+    const preset = opts.preset === "finance" ? "finance" : "ops";
+    const topY = Math.max(0, Math.min(300, Math.round(Number(opts.topY ?? 70))));
+    const isDark = opts.theme === "dark";
+    const barH = 48;
+    const padX = 16;
+
+    const specs = preset === "finance"
+      ? {
+          v1: { key: "period", def: "本月", title: "会计期间", options: ["本月", "本季", "本年", "近12月"] },
+          v2: { key: "dept", def: "全部部门", title: "责任部门", options: ["全部部门", "生产部", "营销部", "运维部"] },
+          v3: { key: "keyword", def: "", title: "项目/科目关键字" },
+        }
+      : {
+          v1: { key: "timeRange", def: "今日", title: "时间范围", options: ["今日", "近7日", "近30日", "本年"] },
+          v2: { key: "area", def: "全网", title: "片区/站点", options: ["全网", "东区", "西区", "南区", "北区"] },
+          v3: { key: "keyword", def: "", title: "设备/测点搜索" },
+        };
+
+    const dataTypes = new Set(["line", "bar", "pie", "area", "scatter", "radar", "gauge", "kpi", "table", "funnel", "heatmap", "treemap", "map", "sankey"]);
+    const dataWidgets = (this.widgets || []).filter((w) => w && dataTypes.has(w.type));
+
+    const ts = Date.now().toString(36);
+    const grpId = `grp_fbar_${ts}`;
+    let maxZ = Math.max(...(this.widgets || []).map((w) => Number(w.zIndex || 1)), 1);
+    const bgId = `w_fbar_bg_${ts}`;
+    const s1Id = `w_fbar_s1_${ts}`;
+    const s2Id = `w_fbar_s2_${ts}`;
+    const inpId = `w_fbar_kw_${ts}`;
+    const qBtnId = `w_fbar_q_${ts}`;
+    const rBtnId = `w_fbar_r_${ts}`;
+
+    const defSelSt = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_select") || {}) : {};
+    const defInpSt = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_input") || {}) : {};
+    const defBtnSt = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_button") || {}) : {};
+    const cy = topY + 8;
+
+    const created = [
+      {
+        id: bgId,
+        type: "shape",
+        title: "筛选栏底座",
+        objectName: `filterBarBg_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: padX,
+        y: topY,
+        w: cw - padX * 2,
+        h: barH,
+        zIndex: ++maxZ,
+        style: {
+          shapeType: "rect",
+          bg: isDark ? "#0F172A" : "#F8FAFC",
+          borderColor: isDark ? "#334155" : "#E2E8F0",
+          borderWidth: 1,
+          borderRadius: 6,
+        },
+      },
+      {
+        id: s1Id,
+        type: "ctrl_select",
+        title: specs.v1.title,
+        objectName: `selFilter_${specs.v1.key}_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: padX + 12,
+        y: cy,
+        w: 164,
+        h: 32,
+        zIndex: ++maxZ,
+        style: { ...defSelSt, bindVar: specs.v1.key, defaultValue: specs.v1.def, options: specs.v1.options },
+      },
+      {
+        id: s2Id,
+        type: "ctrl_select",
+        title: specs.v2.title,
+        objectName: `selFilter_${specs.v2.key}_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: padX + 188,
+        y: cy,
+        w: 164,
+        h: 32,
+        zIndex: ++maxZ,
+        style: { ...defSelSt, bindVar: specs.v2.key, defaultValue: specs.v2.def, options: specs.v2.options },
+      },
+      {
+        id: inpId,
+        type: "ctrl_input",
+        title: specs.v3.title,
+        objectName: `inpFilter_${specs.v3.key}_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: padX + 364,
+        y: cy,
+        w: 200,
+        h: 32,
+        zIndex: ++maxZ,
+        style: { ...defInpSt, bindVar: specs.v3.key, defaultValue: "", placeholder: specs.v3.title },
+      },
+      {
+        id: qBtnId,
+        type: "ctrl_button",
+        title: "🔍 查询刷新",
+        objectName: `btnFilterQuery_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: padX + 576,
+        y: cy,
+        w: 96,
+        h: 32,
+        zIndex: ++maxZ,
+        style: { ...defBtnSt, label: "🔍 查询", variant: "primary" },
+      },
+      {
+        id: rBtnId,
+        type: "ctrl_button",
+        title: "↺ 重置",
+        objectName: `btnFilterReset_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: padX + 682,
+        y: cy,
+        w: 84,
+        h: 32,
+        zIndex: ++maxZ,
+        style: { ...defBtnSt, label: "↺ 重置", variant: "secondary" },
+      },
+    ];
+
+    this.snapshot("一键生成多维度筛选条件栏与联动");
+    cfg.vars = (cfg.vars && typeof cfg.vars === "object" && !Array.isArray(cfg.vars)) ? cfg.vars : {};
+    if (cfg.vars[specs.v1.key] === undefined) cfg.vars[specs.v1.key] = specs.v1.def;
+    if (cfg.vars[specs.v2.key] === undefined) cfg.vars[specs.v2.key] = specs.v2.def;
+    if (cfg.vars[specs.v3.key] === undefined) cfg.vars[specs.v3.key] = "";
+
+    created.forEach((w) => this.widgets.push(w));
+    if (!Array.isArray(cfg.interactions)) cfg.interactions = [];
+    let wireCount = 0;
+
+    cfg.interactions.push({
+      id: `ix_fbar_rst_${ts}`,
+      sourceId: rBtnId,
+      signal: "onClick",
+      slot: "reset_vars",
+      targetId: "",
+      params: {},
+    });
+    wireCount++;
+
+    dataWidgets.forEach((dw, idx) => {
+      cfg.interactions.push({
+        id: `ix_fbar_q_${ts}_${idx}`,
+        sourceId: qBtnId,
+        signal: "onClick",
+        slot: "refresh_widget",
+        targetId: dw.id,
+        params: {},
+      });
+      cfg.interactions.push({
+        id: `ix_fbar_rr_${ts}_${idx}`,
+        sourceId: rBtnId,
+        signal: "onClick",
+        slot: "refresh_widget",
+        targetId: dw.id,
+        params: {},
+      });
+      wireCount += 2;
+    });
+
+    const createdIds = created.map((w) => w.id);
+    this.selectedId = qBtnId;
+    this.multiSelected = new Set(createdIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已生成顶部筛选条件栏（注册 3 个变量，联动 ${dataWidgets.length} 个数据组件）`, "ok");
+    return { ok: true, groupId: grpId, createdIds, wireCount, varKeys: [specs.v1.key, specs.v2.key, specs.v3.key] };
+  }
+
+  /** 打开「一键生成顶部多维度筛选条件栏」弹窗 */
+  openFilterBarModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biFilterBarModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biFilterBarModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成顶部多维度筛选条件栏</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bfbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>业务筛选预设</span>
+            <select id="bfbPreset" class="input-sm">
+              <option value="ops" selected>运行监测筛选（时间范围 / 片区站点 / 设备搜索）</option>
+              <option value="finance">经营财务筛选（会计期间 / 责任部门 / 科目搜索）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>外观风格</span>
+              <select id="bfbTheme" class="input-sm">
+                <option value="light" selected>极简浅灰卡片</option>
+                <option value="dark">深蓝暗夜大屏</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>顶部起始 Y</span>
+              <select id="bfbTopY" class="input-sm mono">
+                <option value="12">12 px（最顶部）</option>
+                <option value="70" selected>70 px（主标题栏下方）</option>
+                <option value="176">176 px（KPI 横条下方）</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bfbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bfbRun">生成筛选栏</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bfbClose").onclick = close;
+    mask.querySelector("#bfbCancel").onclick = close;
+    mask.querySelector("#bfbRun").onclick = () => {
+      const res = this.generateFilterBar({
+        preset: mask.querySelector("#bfbPreset").value,
+        theme: mask.querySelector("#bfbTheme").value,
+        topY: Number(mask.querySelector("#bfbTopY").value || 70),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴政企/电力大屏双版交付（深色指挥大屏 vs 浅色打印汇报）：
+   * 一键将当前子页完整克隆为新子页，自动无冲突重映射 ID/objectName/父子关系/内部联动，并批量翻转色彩令牌为目标主题（单步撤销）
+   * @param {"light"|"dark"} variant
+   * @param {string} newName
+   */
+  clonePageWithThemeVariant(variant = "light", newName = "") {
+    if (!this.dashboard?.config) return { ok: false, pageIdx: -1, widgetCount: 0 };
+    const cfg = this.dashboard.config;
+    if (!Array.isArray(cfg.pages) || !cfg.pages.length) {
+      cfg.pages = [{ name: "默认页", widgets: this.widgets || [] }];
+    }
+    const srcIdx = Number(this.activePageIdx || 0);
+    const srcPg = cfg.pages[srcIdx] || cfg.pages[0];
+    const srcWidgets = Array.isArray(srcPg.widgets) ? srcPg.widgets : [];
+    const isDark = variant === "dark";
+    const suffix = isDark ? "深色指挥版" : "浅色打印版";
+    const baseName = String(srcPg.name || `子页${srcIdx + 1}`).replace(/[\s_-]*(深色指挥版|浅色打印版)$/, "").trim();
+    const pageName = String(newName || `${baseName} · ${suffix}`).trim();
+
+    const palette = isDark
+      ? { cardBg: "#0F172A", borderColor: "#1E3A8A", textColor: "#F1F5F9", shapeBg: "#1E293B", boxShadow: "0 4px 16px rgba(2,6,23,0.45)" }
+      : { cardBg: "#FFFFFF", borderColor: "#CBD5E1", textColor: "#0F172A", shapeBg: "#F8FAFC", boxShadow: "0 1px 3px rgba(15,23,42,0.08)" };
+
+    const existingObjNames = new Set();
+    cfg.pages.forEach((pg) => (pg.widgets || []).forEach((w) => { if (w?.objectName) existingObjNames.add(w.objectName); }));
+
+    const ts = Date.now().toString(36);
+    const idMap = new Map();
+    const grpMap = new Map();
+    srcWidgets.forEach((w, i) => {
+      idMap.set(w.id, `w_thp_${ts}_${i}`);
+      if (w.groupId && !grpMap.has(w.groupId)) grpMap.set(w.groupId, `grp_thp_${ts}_${grpMap.size}`);
+    });
+
+    const clonedWidgets = srcWidgets.map((orig) => {
+      const c = JSON.parse(JSON.stringify(orig));
+      c.id = idMap.get(orig.id);
+      if (c.parentId && idMap.has(c.parentId)) c.parentId = idMap.get(c.parentId);
+      if (c.groupId && grpMap.has(c.groupId)) c.groupId = grpMap.get(c.groupId);
+      if (c.objectName) {
+        let cand = `${c.objectName}_${isDark ? "dk" : "lt"}`;
+        let k = 2;
+        while (existingObjNames.has(cand)) cand = `${c.objectName}_${isDark ? "dk" : "lt"}${k++}`;
+        c.objectName = cand;
+        existingObjNames.add(cand);
+      }
+      c.style = c.style || {};
+      if (c.type === "shape") {
+        c.style.bg = palette.shapeBg;
+        c.style.borderColor = palette.borderColor;
+      } else if (c.type === "text" || c.type === "clock") {
+        c.style.color = palette.textColor;
+      } else {
+        c.style.cardBg = palette.cardBg;
+        c.style.borderColor = palette.borderColor;
+        c.style.boxShadow = palette.boxShadow;
+      }
+      return c;
+    });
+
+    const srcIx = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    const clonedIx = srcIx
+      .filter((ix) => ix && idMap.has(ix.sourceId) && (!ix.targetId || idMap.has(ix.targetId)))
+      .map((ix, i) => ({
+        ...JSON.parse(JSON.stringify(ix)),
+        id: `ix_thp_${ts}_${i}`,
+        sourceId: idMap.get(ix.sourceId),
+        targetId: ix.targetId ? idMap.get(ix.targetId) : "",
+      }));
+
+    this.snapshot(`克隆子页为「${pageName}」`);
+    cfg.pages.push({
+      ...JSON.parse(JSON.stringify(srcPg)),
+      name: pageName,
+      bgColor: isDark ? "#020617" : "#F1F5F9",
+      widgets: clonedWidgets,
+    });
+    if (clonedIx.length) {
+      if (!Array.isArray(cfg.interactions)) cfg.interactions = [];
+      clonedIx.forEach((ix) => cfg.interactions.push(ix));
+    }
+    const newPageIdx = cfg.pages.length - 1;
+    this.activePageIdx = newPageIdx;
+    this.selectedId = clonedWidgets[0]?.id || null;
+    this.multiSelected = new Set();
+    this.renderPageTabs?.();
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已克隆并切换至「${pageName}」（${clonedWidgets.length} 个组件已切换色彩令牌）`, "ok");
+    return { ok: true, pageIdx: newPageIdx, pageName, widgetCount: clonedWidgets.length, interactionCount: clonedIx.length };
+  }
+
+  /** 打开「当前子页克隆为深色/浅色主题副页」弹窗 */
+  openCloneThemePageModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biCloneThemePageModal");
+    if (old) old.remove();
+    const curPg = (this.pages || [])[Number(this.activePageIdx || 0)];
+    const curName = String(curPg?.name || "当前页").replace(/[\s_-]*(深色指挥版|浅色打印版)$/, "").trim();
+    const mask = document.createElement("div");
+    mask.id = "biCloneThemePageModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>克隆当前子页为双皮肤主题副页</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bctpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>目标视觉变体</span>
+            <select id="bctpVariant" class="input-sm">
+              <option value="light" selected>浅色打印汇报版（白卡浅灰底 · 适合 PPT/PDF）</option>
+              <option value="dark">深色指挥大屏版（暗蓝深底 · 适合大屏投屏）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>新子页名称</span>
+            <input id="bctpName" class="input-sm" value="${esc(curName)} · 浅色打印版" />
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bctpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bctpRun">克隆生成副页</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const varSel = mask.querySelector("#bctpVariant");
+    const nameInp = mask.querySelector("#bctpName");
+    varSel.onchange = () => {
+      nameInp.value = `${curName} · ${varSel.value === "dark" ? "深色指挥版" : "浅色打印版"}`;
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bctpClose").onclick = close;
+    mask.querySelector("#bctpCancel").onclick = close;
+    mask.querySelector("#bctpRun").onclick = () => {
+      const res = this.clonePageWithThemeVariant(varSel.value, nameInp.value);
       if (res.ok) close();
     };
   }

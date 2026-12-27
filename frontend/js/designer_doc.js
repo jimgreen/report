@@ -19473,6 +19473,8 @@ export class DocDesigner {
       { id: "tbl_highlight_extremes", label: "静态表格数值列极大 / 极小 / 负值异常一键高亮", kbd: "", kw: "表格 极值 最大 最小 负值 高亮 异常 highlight extremes", run: () => this._openTableExtremesModal() },
       { id: "batch_list_style", label: "章节 / 全文段落一键转为原生列表或还原正文 (• / 1.)", kbd: "", kw: "列表 项目符号 编号 转换 正文 还原 bullet numbered list", run: () => this._openBatchListStyleModal() },
       { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
+      { id: "insert_confidentiality", label: "一键插入「保密等级与分发范围声明框」 (内部/商密/机密)", kbd: "", kw: "保密 密级 机密 商密 分发 声明 提示框 confidentiality notice", run: () => this._openConfidentialityModal() },
+      { id: "norm_tbl_align", label: "静态表格智能排版对齐一键规整 (表头居中/数值右齐/文本左齐)", kbd: "", kw: "表格 对齐 右对齐 居中 左对齐 数值 规范 align table", run: () => this._openNormalizeTableAlignModal() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
       { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
@@ -24215,6 +24217,257 @@ export class DocDesigner {
     mask.querySelector("#dckCancel").onclick = close;
     mask.querySelector("#dckRun").onclick = () => {
       const res = this._insertChecklistTable({ preset: mask.querySelector("#dckPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴政企/能源/财务正式交付报告：一键在封面后或文末插入规范「保密等级与分发范围声明框 (callout)」（单步撤销）
+   * @param {object} opts { level?: 'internal'|'secret'|'confidential'|'review', owner?: string, position?: 'after_cover'|'bottom'|'top' }
+   */
+  _insertConfidentialityNotice(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入保密声明框", "warn");
+      return { ok: false };
+    }
+    const level = ["internal", "secret", "confidential", "review"].includes(opts.level) ? opts.level : "internal";
+    const owner = String(opts.owner || "技术与运行管理部").trim() || "技术与运行管理部";
+    const position = ["after_cover", "bottom", "top"].includes(opts.position) ? opts.position : "after_cover";
+
+    const specs = {
+      internal: {
+        badge: "内部公开（INTERNAL）",
+        tone: "info",
+        body: `密级：内部公开 ｜ 归口部门：${owner} ｜ 使用说明：本报告仅供公司内部相关业务与管理部门参阅，未经归口部门书面许可，不得向外部第三方转发、摘录或公开发布。`,
+      },
+      secret: {
+        badge: "商业秘密（CONFIDENTIAL）",
+        tone: "warn",
+        body: `密级：商业秘密（保密期 5 年）｜ 归口部门：${owner} ｜ 使用说明：本报告包含核心经营数据、报价测算与技术方案，仅限授权名单内人员阅读，严禁拍照、外传或上传至公共网络平台。`,
+      },
+      confidential: {
+        badge: "机密受控（RESTRICTED）",
+        tone: "danger",
+        body: `密级：机密受控（编号登记分发）｜ 归口部门：${owner} ｜ 使用说明：本文件属高敏感核心受控资料，严禁任何形式的复制、二次分发或离线留存，审阅完毕后请按保密制度归档或销毁。`,
+      },
+      review: {
+        badge: "评审征求意见稿（FOR REVIEW ONLY）",
+        tone: "info",
+        body: `状态：仅限专家评审会使用 ｜ 归口部门：${owner} ｜ 使用说明：本稿为阶段性评审材料，相关数据及结论以最终正式批准发布版本为准，请勿作为对外正式决策依据引用。`,
+      },
+    };
+    const sp = specs[level];
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const blk = {
+      id: `b_conf_${ts}`,
+      type: "callout",
+      title: `保密与分发声明 · ${sp.badge}`,
+      tone: sp.tone,
+      text: `【${sp.badge}】${sp.body}`,
+    };
+
+    let insertIdx = 0;
+    if (position === "bottom") {
+      insertIdx = blks.length;
+    } else if (position === "after_cover") {
+      const pbIdx = blks.findIndex((b, idx) => idx < 12 && b && b.type === "pagebreak");
+      insertIdx = pbIdx >= 0 ? pbIdx + 1 : 0;
+    }
+
+    this._pushUndo?.(`插入「${sp.badge}」保密声明框`);
+    blks.splice(insertIdx, 0, blk);
+    this.selectedId = blk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${sp.badge}」保密与分发声明框`, "ok");
+    return { ok: true, blockId: blk.id, insertIndex: insertIdx, level };
+  }
+
+  /** 打开「一键插入保密等级与分发范围声明框」弹窗 */
+  _openConfidentialityModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docConfidentialityModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docConfidentialityModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入保密等级与分发范围声明框</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcnfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>保密等级预设</span>
+            <select id="dcnfLevel" class="input-sm">
+              <option value="internal" selected>内部公开（INTERNAL）</option>
+              <option value="secret">商业秘密（CONFIDENTIAL · 保密期 5 年）</option>
+              <option value="confidential">机密受控（RESTRICTED · 编号分发）</option>
+              <option value="review">仅限评审稿（FOR REVIEW ONLY）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>归口管理部门</span>
+              <input id="dcnfOwner" class="input-sm" value="技术与运行管理部" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>插入位置</span>
+              <select id="dcnfPos" class="input-sm">
+                <option value="after_cover" selected>封面之后 / 正文前</option>
+                <option value="bottom">文档末尾</option>
+                <option value="top">文档最顶部</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dcnfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dcnfRun">插入声明框</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcnfClose").onclick = close;
+    mask.querySelector("#dcnfCancel").onclick = close;
+    mask.querySelector("#dcnfRun").onclick = () => {
+      const res = this._insertConfidentialityNotice({
+        level: mask.querySelector("#dcnfLevel").value,
+        owner: mask.querySelector("#dcnfOwner").value,
+        position: mask.querySelector("#dcnfPos").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴专业出版与财务年报排版规范：自动将静态表格表头行居中、序号/日期/状态列居中、纯数值/金额/百分比列右对齐、
+   * 文本说明列左对齐，一键统一全表视觉秩序（单步撤销）
+   * @param {"active"|"all"|string} scope
+   */
+  _normalizeStaticTableAlignment(scope = "all") {
+    if (!this.config) return { ok: false, updatedCells: 0, touchedTables: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法规范表格对齐方式", "warn");
+      return { ok: false, updatedCells: 0, touchedTables: 0 };
+    }
+    const blks = this.config.blocks || [];
+    const targetTables = scope === "all"
+      ? blks.filter((b) => b && b.type === "table" && b.staticGrid)
+      : (() => {
+          const bid = scope === "active" ? this.selectedId : scope;
+          const found = blks.find((b) => b && b.id === bid && b.type === "table" && b.staticGrid);
+          return found ? [found] : [];
+        })();
+    if (!targetTables.length) {
+      showToast("请先选中 1 个静态表格，或选择「全文所有静态表格」", "info");
+      return { ok: false, updatedCells: 0, touchedTables: 0 };
+    }
+
+    const centerHdrRe = /^(序号|编号|排名|No\.?|ID|日期|时间|年份|季度|月份|状态|当前状态|级别|优先级|结论|核对|单位)$/i;
+    const isNumLike = (s) => /^[+-]?\s*[¥$￥]?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*%?$|^[+-]?\s*[¥$￥]?\s*\d+(?:\.\d+)?\s*%?$|^—$|^-$/.test(s);
+    const isDateLike = (s) => /^\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?$|^Q[1-4]$|^☐$|^☑$/.test(s);
+
+    const actions = [];
+    let touchedTables = 0;
+
+    targetTables.forEach((tb) => {
+      const sg = tb.staticGrid;
+      const rows = Number(sg.rows || 0);
+      const cols = Number(sg.cols || 0);
+      const cells = sg.cells || {};
+      let tblChanged = 0;
+
+      for (let c = 0; c < cols; c++) {
+        const hdrCell = cells[`0,${c}`];
+        const hdrTxt = String(hdrCell?.display ?? hdrCell?.value ?? "").trim();
+        if (hdrCell && hdrCell.style?.align !== "center") {
+          actions.push(() => { hdrCell.style = { ...(hdrCell.style || {}), align: "center" }; });
+          tblChanged++;
+        }
+
+        let colAlign = "left";
+        if (centerHdrRe.test(hdrTxt)) {
+          colAlign = "center";
+        } else {
+          let nonEmpty = 0, numCnt = 0, dateCnt = 0;
+          for (let r = 1; r < rows; r++) {
+            const txt = String(cells[`${r},${c}`]?.display ?? cells[`${r},${c}`]?.value ?? "").trim();
+            if (!txt) continue;
+            nonEmpty++;
+            if (isDateLike(txt)) dateCnt++;
+            else if (isNumLike(txt)) numCnt++;
+          }
+          if (nonEmpty > 0) {
+            if (dateCnt / nonEmpty >= 0.7) colAlign = "center";
+            else if (numCnt / nonEmpty >= 0.7) colAlign = "right";
+          }
+        }
+
+        for (let r = 1; r < rows; r++) {
+          const cell = cells[`${r},${c}`];
+          if (!cell) continue;
+          if (cell.style?.align !== colAlign) {
+            actions.push(() => { cell.style = { ...(cell.style || {}), align: colAlign }; });
+            tblChanged++;
+          }
+        }
+      }
+      if (tblChanged) touchedTables++;
+    });
+
+    if (!actions.length) {
+      showToast("目标静态表格对齐方式均已规范，无需调整", "info");
+      return { ok: true, updatedCells: 0, touchedTables: 0 };
+    }
+
+    this._pushUndo?.(`规范静态表格智能对齐 (${touchedTables} 表 · ${actions.length} 格)`);
+    actions.forEach((fn) => fn());
+    this.renderStage?.();
+    showToast(`已规范 ${touchedTables} 张静态表格对齐（表头/序号居中、数值右齐、文本左齐，共 ${actions.length} 格）`, "ok");
+    return { ok: true, updatedCells: actions.length, touchedTables };
+  }
+
+  /** 打开「静态表格智能排版对齐规范化」弹窗 */
+  _openNormalizeTableAlignModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docNormTblAlignModal");
+    if (old) old.remove();
+    const activeIsStaticTbl = Boolean((this.config.blocks || []).find((b) => b && b.id === this.selectedId && b.type === "table" && b.staticGrid));
+    const mask = document.createElement("div");
+    mask.id = "docNormTblAlignModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>静态表格智能排版对齐规范化</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dntaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="dntaScope" class="input-sm">
+              <option value="active" ${activeIsStaticTbl ? "selected" : ""}>当前选中静态表格</option>
+              <option value="all" ${!activeIsStaticTbl ? "selected" : ""}>全文所有静态表格</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dntaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dntaRun">一键规范对齐</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dntaClose").onclick = close;
+    mask.querySelector("#dntaCancel").onclick = close;
+    mask.querySelector("#dntaRun").onclick = () => {
+      const res = this._normalizeStaticTableAlignment(mask.querySelector("#dntaScope").value);
       if (res.ok) close();
     };
   }

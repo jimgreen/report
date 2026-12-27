@@ -15280,6 +15280,8 @@ export class SheetDesigner {
       { id: "sheet_error_audit", label: "工作表 / 全工作簿公式错误与除零风险一键排查定位", kbd: "", kw: "错误 检查 排查 除零 报错 括号 error audit div0 ref", run: () => this._openSheetErrorAuditModal() },
       { id: "quadrant_classify", label: "两列双维交叉「四象限自动打标 (BCG / 优先级)」列", kbd: "", kw: "四象限 波士顿 bcg 明星 金牛 分类 矩阵 打标 quadrant", run: () => this._openQuadrantClassifyModal() },
       { id: "text_len_audit", label: "选区文本「字符长度公式 (=LEN) 与超长截断风险校验」列", kbd: "", kw: "长度 字符 len 超长 截断 校验 字段 varchar audit", run: () => this._openTextLengthAuditModal() },
+      { id: "date_diff_aging", label: "日期列一键派生「工期天数 / 应收账龄分档」分析列", kbd: "", kw: "日期差 天数 工期 账龄 超期 分档 date diff aging", run: () => this._openDateDiffAgingModal() },
+      { id: "tag_freq_sheet", label: "多标签文本一键拆分生成「标签频次 Top 统计」新表", kbd: "", kw: "标签 词频 多选 拆分 频次 统计 tag split frequency", run: () => this._openTagFreqModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -20726,6 +20728,342 @@ export class SheetDesigner {
     mask.querySelector("#stlCancel").onclick = close;
     mask.querySelector("#stlRun").onclick = () => {
       const res = this._addTextLengthAuditColumn({ maxLen: Number(maxInp.value || 32) });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴财务应收账龄分析与项目工期/缺陷消缺耗时核算：按起止两列日期或单列对比基准日，
+   * 一键在右侧派生「间隔天数」与「账龄/耗时分档」列（≤30天绿 / 31~60天蓝 / 61~90天橙 / >90天红，单步撤销）
+   * @param {object} opts { mode?: 'two_cols'|'vs_ref', startCol?, endCol?, refDate?: string, includeAging?: boolean }
+   */
+  _addDateDiffAgingColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, rowCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生工期与账龄列", "warn");
+      return { ok: false, rowCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const mode = opts.mode === "vs_ref" || (opts.mode !== "two_cols" && c2 === c1) ? "vs_ref" : "two_cols";
+    const startCol = Number.isInteger(opts.startCol) ? opts.startCol : c1;
+    const endCol = Number.isInteger(opts.endCol) ? opts.endCol : (c2 > c1 ? c2 : c1 + 1);
+    const includeAging = opts.includeAging !== false;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseDateUtc = (raw) => {
+      if (raw === undefined || raw === null) return null;
+      const s = String(raw).trim();
+      if (!s) return null;
+      let y, m, d;
+      let m1 = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      if (m1) { y = Number(m1[1]); m = Number(m1[2]); d = Number(m1[3]); }
+      else {
+        m1 = s.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日?/);
+        if (m1) { y = Number(m1[1]); m = Number(m1[2]); d = Number(m1[3]); }
+        else {
+          m1 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+          if (m1) { y = Number(m1[1]); m = Number(m1[2]); d = Number(m1[3]); }
+        }
+      }
+      if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
+      return Date.UTC(y, m - 1, d);
+    };
+
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const refStr = String(opts.refDate || todayStr).trim() || todayStr;
+    const refUtc = parseDateUtc(refStr);
+    if (mode === "vs_ref" && refUtc === null) {
+      showToast("基准日期格式无效，请使用 YYYY-MM-DD", "warn");
+      return { ok: false, rowCount: 0 };
+    }
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const sUtc = parseDateUtc(cells[`${r},${startCol}`]?.value);
+      if (sUtc === null) continue;
+      const eUtc = mode === "vs_ref" ? refUtc : parseDateUtc(cells[`${r},${endCol}`]?.value);
+      if (eUtc === null) continue;
+      const days = Math.round((eUtc - sUtc) / 86400000);
+      rowsHit.push({ r, days });
+    }
+    if (!rowsHit.length) {
+      showToast("所选日期列未检测到有效日期记录（如 2026-01-15）", "info");
+      return { ok: false, rowCount: 0 };
+    }
+
+    const dstDaysCol = Math.max(c2, startCol, mode === "two_cols" ? endCol : startCol) + 1;
+    const dstAgingCol = includeAging ? dstDaysCol + 1 : dstDaysCol;
+
+    this.snapshot(`派生间隔天数${includeAging ? "与账龄分档" : ""} (${rowsHit.length} 行)`);
+    if (dstAgingCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstAgingCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstDaysCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      const hSt = { ...(cells[`${hdrRow},${startCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+      cells[`${hdrRow},${dstDaysCol}`] = { value: mode === "vs_ref" ? `账龄天数(至${refStr})` : "间隔天数", style: { ...hSt } };
+      if (includeAging) cells[`${hdrRow},${dstAgingCol}`] = { value: "账龄/耗时分档", style: { ...hSt } };
+    }
+
+    const bucketOf = (d) => {
+      if (d < 0) return { label: "未到期", bg: "#F1F5F9", color: "#475569" };
+      if (d <= 30) return { label: "0~30天", bg: "#DCFCE7", color: "#15803D" };
+      if (d <= 60) return { label: "31~60天", bg: "#DBEAFE", color: "#1D4ED8" };
+      if (d <= 90) return { label: "61~90天", bg: "#FEF3C7", color: "#92400E" };
+      return { label: "90天以上", bg: "#FEE2E2", color: "#B91C1C" };
+    };
+
+    let over90Count = 0;
+    rowsHit.forEach(({ r, days }) => {
+      const bk = bucketOf(days);
+      if (days > 90) over90Count++;
+      cells[`${r},${dstDaysCol}`] = {
+        value: days,
+        style: { format: "number0", align: "right", border: true, color: bk.color, ...(days > 90 ? { bg: bk.bg, bold: true } : {}) },
+      };
+      if (includeAging) {
+        cells[`${r},${dstAgingCol}`] = {
+          value: bk.label,
+          style: { align: "center", border: true, bold: days > 90, bg: bk.bg, color: bk.color, format: "text" },
+        };
+      }
+    });
+
+    this.sel = { r1, c1: dstDaysCol, r2, c2: dstAgingCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成 ${rowsHit.length} 行间隔天数${includeAging ? `与账龄分档（超90天 ${over90Count} 笔）` : ""}`, "ok");
+    return { ok: true, dstDaysCol, dstAgingCol, rowCount: rowsHit.length, over90Count };
+  }
+
+  /** 打开「日期列派生工期天数 / 账龄分档」弹窗 */
+  _openDateDiffAgingModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const maxCol = Math.max(c2, (this.sheet.cols || 10) - 1);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= Math.min(maxCol, 30); c++) {
+      const h = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+    }
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const defTwo = c2 > c1;
+    const old = document.getElementById("sheetDateDiffModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetDateDiffModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>工期天数 / 应收账龄分档计算</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sddaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>计算模式</span>
+            <select id="sddaMode" class="input-sm">
+              <option value="two_cols" ${defTwo ? "selected" : ""}>两列起止日期相减（结束日 - 开始日）</option>
+              <option value="vs_ref" ${!defTwo ? "selected" : ""}>单列日期对比基准日（账龄 = 基准日 - 发生日）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>起始 / 发生日期列</span>
+              <select id="sddaStart" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === c1 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label id="sddaEndWrap" style="display:${defTwo ? "flex" : "none"};flex-direction:column;gap:4px;">
+              <span>结束 / 截止日期列</span>
+              <select id="sddaEnd" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === (c2 > c1 ? c2 : Math.min(c1 + 1, maxCol)) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label id="sddaRefWrap" style="display:${defTwo ? "none" : "flex"};flex-direction:column;gap:4px;">
+              <span>对比基准日期</span>
+              <input id="sddaRef" class="input-sm mono" value="${todayStr}" />
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="sddaAging" checked /> 同时生成「账龄/耗时分档」着色列（0~30 / 31~60 / 61~90 / 90天+）
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sddaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sddaRun">生成分析列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const modeSel = mask.querySelector("#sddaMode");
+    const endWrap = mask.querySelector("#sddaEndWrap");
+    const refWrap = mask.querySelector("#sddaRefWrap");
+    modeSel.onchange = () => {
+      const two = modeSel.value === "two_cols";
+      endWrap.style.display = two ? "flex" : "none";
+      refWrap.style.display = two ? "none" : "flex";
+    };
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sddaClose").onclick = close;
+    mask.querySelector("#sddaCancel").onclick = close;
+    mask.querySelector("#sddaRun").onclick = () => {
+      const res = this._addDateDiffAgingColumns({
+        mode: modeSel.value,
+        startCol: Number(mask.querySelector("#sddaStart").value),
+        endCol: Number(mask.querySelector("#sddaEnd").value),
+        refDate: mask.querySelector("#sddaRef").value,
+        includeAging: mask.querySelector("#sddaAging").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴问卷多选/工单故障标签分析：将选区含多值标签单元格（如 "过热, 异响, 漏油"）按分隔符拆解计数，
+   * 生成按频次降序排布的独立「标签频次统计」新表（含排名、标签、频次、记录占比(%)与纯文本柱条，单步撤销）
+   * @param {object} opts { sepMode?: 'auto'|'comma'|'space'|'newline', skipHeader?: boolean }
+   */
+  _buildTagFrequencySheet(opts = {}) {
+    if (!this.sheet || !this.report?.config?.sheets) return { ok: false, tagCount: 0, recordCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const sepMode = ["auto", "comma", "space", "newline"].includes(opts.sepMode) ? opts.sepMode : "auto";
+    const skipHeader = opts.skipHeader !== false && r1 === 0 && r2 > 0;
+    const sepReMap = {
+      auto: /[,，;；、|\r\n]+/,
+      comma: /[,，]+/,
+      space: /\s+/,
+      newline: /[\r\n]+/,
+    };
+    const sepRe = sepReMap[sepMode];
+    const cells = this.sheet.cells || {};
+
+    const freq = new Map();
+    let recordCount = 0;
+    let totalMentions = 0;
+    for (let r = (skipHeader ? r1 + 1 : r1); r <= r2; r++) {
+      let rowHasAny = false;
+      for (let c = c1; c <= c2; c++) {
+        const raw = cells[`${r},${c}`]?.value;
+        if (raw === undefined || raw === null) continue;
+        const s = String(raw).trim();
+        if (!s || s.startsWith("=")) continue;
+        const parts = s.split(sepRe).map((x) => x.trim()).filter(Boolean);
+        if (!parts.length) continue;
+        rowHasAny = true;
+        parts.forEach((tag) => {
+          freq.set(tag, (freq.get(tag) || 0) + 1);
+          totalMentions++;
+        });
+      }
+      if (rowHasAny) recordCount++;
+    }
+    if (!freq.size) {
+      showToast("选区未检测到可拆分的非空标签文本", "info");
+      return { ok: false, tagCount: 0, recordCount: 0 };
+    }
+
+    const sorted = [...freq.entries()].sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0], "zh-CN"));
+    const maxCnt = sorted[0][1] || 1;
+    const outCells = {};
+    const hdrs = ["排名", "独立标签 / 词条", "出现频次", "记录占比(%)", "频次分布"];
+    hdrs.forEach((h, ci) => {
+      outCells[`0,${ci}`] = {
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+
+    sorted.forEach(([tag, cnt], idx) => {
+      const r = idx + 1;
+      const ratio = recordCount > 0 ? cnt / recordCount : 0;
+      const barN = Math.max(1, Math.round((cnt / maxCnt) * 12));
+      const barTxt = `${"█".repeat(barN)}${"░".repeat(12 - barN)} ${(ratio * 100).toFixed(1)}%`;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const zObj = zebra ? { bg: zebra } : {};
+      outCells[`${r},0`] = { value: idx + 1, style: { align: "center", border: true, format: "number0", bold: idx < 3, ...zObj } };
+      outCells[`${r},1`] = { value: tag, style: { align: "left", border: true, format: "text", bold: idx < 3, ...zObj } };
+      outCells[`${r},2`] = { value: cnt, style: { align: "right", border: true, format: "number0", ...zObj } };
+      outCells[`${r},3`] = { value: Number(ratio.toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...zObj } };
+      outCells[`${r},4`] = { value: barTxt, style: { align: "left", border: true, color: "#1D4ED8", format: "text", ...zObj } };
+    });
+
+    const sumRow = sorted.length + 1;
+    outCells[`${sumRow},0`] = { value: "汇总", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+    outCells[`${sumRow},1`] = { value: `共 ${sorted.length} 个独立标签（${recordCount} 条记录）`, style: { bold: true, align: "left", border: true, bg: "#F1F5F9" } };
+    outCells[`${sumRow},2`] = { value: `=SUM(C2:C${sorted.length + 1})`, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "number0" } };
+    outCells[`${sumRow},3`] = { value: "", style: { border: true, bg: "#F1F5F9" } };
+    outCells[`${sumRow},4`] = { value: `总提及 ${totalMentions} 次`, style: { align: "left", border: true, bg: "#F1F5F9", color: "#475569" } };
+
+    const sheets = this.report.config.sheets;
+    const used = new Set(sheets.map((s) => s.name));
+    let sheetName = "标签频次统计";
+    let seq = 2;
+    while (used.has(sheetName)) sheetName = `标签频次统计_${seq++}`;
+
+    this.snapshot(`生成「${sheetName}」 (${sorted.length} 个独立标签)`);
+    sheets.push({
+      name: sheetName,
+      rows: sorted.length + 4,
+      cols: 6,
+      colWidths: { "0": 62, "1": 168, "2": 84, "3": 100, "4": 210 },
+      cells: outCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: sumRow, c2: 4 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${sheetName}」新表（${sorted.length} 个独立标签，覆盖 ${recordCount} 条记录）`, "ok");
+    return { ok: true, sheetName, tagCount: sorted.length, recordCount, totalMentions, topTag: sorted[0][0], topCount: sorted[0][1] };
+  }
+
+  /** 打开「多标签拆分频次统计新表」弹窗 */
+  _openTagFreqModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetTagFreqModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTagFreqModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>多标签拆分频次统计新表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>标签分隔符规则</span>
+            <select id="stfSep" class="input-sm">
+              <option value="auto" selected>智能兼容（逗号 / 分号 / 顿号 / 竖线 / 换行）</option>
+              <option value="comma">仅中英文逗号 (, / ，)</option>
+              <option value="space">按空白空格拆分</option>
+              <option value="newline">仅按单元格内换行拆分</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="stfSkipHdr" checked /> 首行为列标题时自动跳过不计入
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stfRun">生成频次新表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stfClose").onclick = close;
+    mask.querySelector("#stfCancel").onclick = close;
+    mask.querySelector("#stfRun").onclick = () => {
+      const res = this._buildTagFrequencySheet({
+        sepMode: mask.querySelector("#stfSep").value,
+        skipHeader: mask.querySelector("#stfSkipHdr").checked,
+      });
       if (res.ok) close();
     };
   }
