@@ -3292,6 +3292,7 @@ export class DocDesigner {
         item("distRows", "⇕ 平均分布各行"),
         item("distCols", "⇄ 平均分布各列"),
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
+        item("insertTotalRow", "∑ 插入表尾汇总行"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3342,6 +3343,7 @@ export class DocDesigner {
         item("distRows", "⇕ 平均分布各行"),
         item("distCols", "⇄ 平均分布各列"),
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
+        item("insertTotalRow", "∑ 插入表尾汇总行"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3390,6 +3392,7 @@ export class DocDesigner {
           item("sortDesc", `第 ${sel.c1 + 1} 列降序 (保留首行)`),
         ].join("")),
         item("transposeTable", "⇄ 表格行列转置", "", (g.merges || []).length > 0),
+        item("insertTotalRow", "∑ 插入表尾汇总行"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4667,6 +4670,9 @@ export class DocDesigner {
       if (!res?.ok) return;
     } else if (act === "transposeTable") {
       const res = this._transposeStaticTable(bid, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
+    } else if (act === "insertTotalRow") {
+      const res = this._insertStaticTableTotalRow(bid, { skipUndo: true, skipRender: true });
       if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
@@ -8305,6 +8311,7 @@ export class DocDesigner {
         else if (cmd === "smartPunct") this._smartPunctDocument();
         else if (cmd === "docObjects") this._openDocObjectsNavModal();
         else if (cmd === "mergeBrokenLines") this._mergeBrokenParagraphLines();
+        else if (cmd === "renumberPrefixes") this._renumberParagraphPrefixes();
         else if (cmd === "toggleParaFocus") {
           this.paraFocusMode = !this.paraFocusMode;
           document.getElementById("btnDocParaFocus")?.classList.toggle("btn-active", this.paraFocusMode);
@@ -18340,6 +18347,134 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast(`已智能合并 ${mergedCount} 处段落硬断行`, "ok");
     return { mergedCount, removedBlocks };
+  }
+
+  /**
+   * 借鉴 Word 表格设计「汇总行」：在静态表格末尾一键追加粗体汇总行，
+   * 首列填「合计」，自动识别所有数值列并填入真实动态公式 =SUM(ABOVE) 且立即求值
+   */
+  _insertStaticTableTotalRow(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法插入汇总行", "warn"); return { ok: false, reason: "locked" }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false, reason: "no_table" };
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    if (rows < 2 || cols < 1) {
+      showToast("表格数据行不足，无法生成汇总行", "info");
+      return { ok: false, reason: "too_small" };
+    }
+    if (!opts.skipUndo) this._pushUndo?.("插入表尾汇总行");
+
+    const totalR = rows;
+    const sumCols = [];
+    const baseSt = { border: true, bold: true, bg: "#F1F5F9" };
+    g.cells[`${totalR},0`] = {
+      display: "合计",
+      value: "合计",
+      style: { ...baseSt, align: "center" },
+    };
+    for (let c = 1; c < cols; c++) {
+      let hasNum = false;
+      for (let r = 1; r < rows; r++) {
+        const raw = String(g.cells[`${r},${c}`]?.display ?? g.cells[`${r},${c}`]?.value ?? "").trim();
+        if (!raw) continue;
+        const n = Number(raw.replace(/[,¥$￥%\s]/g, ""));
+        if (Number.isFinite(n)) { hasNum = true; break; }
+      }
+      if (hasNum) {
+        sumCols.push(c);
+        g.cells[`${totalR},${c}`] = {
+          formula: "=SUM(ABOVE)",
+          value: "=SUM(ABOVE)",
+          display: "",
+          style: { ...baseSt, align: "right" },
+        };
+      } else {
+        g.cells[`${totalR},${c}`] = {
+          display: "—",
+          value: "—",
+          style: { ...baseSt, align: "center" },
+        };
+      }
+    }
+    g.rows = rows + 1;
+    this._recalcStaticTableFormulas?.(blk);
+    blk.maxRows = g.rows;
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已插入表尾汇总行（自动汇总 ${sumCols.length} 个数值列）`, "ok");
+    }
+    return { ok: true, rowIdx: totalR, sumCols };
+  }
+
+  /**
+   * 借鉴 Word 长公文整理：按章节分组智能重编正文段落中错乱/断号的手写序号前缀
+   * 支持 `1. / 2、`、`（1）/(2)`、`一、二、三、` 三类常见前缀，遇标题或非段落块自动重置计数（单步撤销）
+   */
+  _renumberParagraphPrefixes() {
+    if (this.locked) { showToast("当前文档已锁定，无法重排序号", "warn"); return { changedCount: 0 }; }
+    const blks = this.config?.blocks;
+    if (!Array.isArray(blks) || !blks.length) return { changedCount: 0 };
+
+    const toCnNum = (n) => {
+      const digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+      if (n <= 10) return n === 10 ? "十" : digits[n];
+      if (n < 20) return `十${digits[n - 10]}`;
+      const tens = Math.floor(n / 10);
+      const rem = n % 10;
+      return `${digits[tens]}十${rem ? digits[rem] : ""}`;
+    };
+
+    const reNumDot = /^(\s*)(\d+)([.、])(\s*.*)$/;
+    const reParen = /^(\s*)([（(])(\d+)([）)])(\s*.*)$/;
+    const reCn = /^(\s*)([一二三四五六七八九十]+)(、)(\s*.*)$/;
+
+    let counters = { num_dot: 0, paren: 0, cn: 0 };
+    const updates = [];
+    blks.forEach((b) => {
+      if (!b || b.type !== "paragraph" || b.listType) {
+        counters = { num_dot: 0, paren: 0, cn: 0 };
+        return;
+      }
+      const txt = String(b.text || "");
+      if (!txt.trim()) return;
+      let m = reNumDot.exec(txt);
+      if (m) {
+        counters.num_dot++;
+        const nextTxt = `${m[1]}${counters.num_dot}${m[3]}${m[4]}`;
+        if (nextTxt !== txt) updates.push({ blk: b, nextTxt });
+        return;
+      }
+      m = reParen.exec(txt);
+      if (m) {
+        counters.paren++;
+        const nextTxt = `${m[1]}${m[2]}${counters.paren}${m[4]}${m[5]}`;
+        if (nextTxt !== txt) updates.push({ blk: b, nextTxt });
+        return;
+      }
+      m = reCn.exec(txt);
+      if (m) {
+        counters.cn++;
+        const cnStr = counters.cn <= 99 ? toCnNum(counters.cn) : String(counters.cn);
+        const nextTxt = `${m[1]}${cnStr}${m[3]}${m[4]}`;
+        if (nextTxt !== txt) updates.push({ blk: b, nextTxt });
+      }
+    });
+
+    if (!updates.length) {
+      showToast("全文手写序号已连续规范，无需重编", "info");
+      return { changedCount: 0 };
+    }
+    this._pushUndo?.(`手写序号智能重编 (${updates.length} 处)`);
+    updates.forEach(({ blk, nextTxt }) => {
+      blk.text = nextTxt;
+      delete blk.html;
+    });
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已顺次重编 ${updates.length} 处错乱手写序号`, "ok");
+    return { changedCount: updates.length };
   }
 
   /**

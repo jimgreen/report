@@ -930,6 +930,7 @@ export class ScreenDesigner {
         else if (mAct.dataset.biMact === "flip_h") this.flipSelectionLayout("h");
         else if (mAct.dataset.biMact === "flip_v") this.flipSelectionLayout("v");
         else if (mAct.dataset.biMact === "swap_two") this.swapSelectedWidgets();
+        else if (mAct.dataset.biMact === "form_layout") this.arrangeAsFormLayout();
         else if (mAct.dataset.biMact === "bulk_table") this.openBulkPropertyTableModal(true);
         else if (mAct.dataset.biMact === "copy_to_page") this.openTransferToPageModal("copy");
         else if (mAct.dataset.biMact === "move_to_page") this.openTransferToPageModal("move");
@@ -947,6 +948,7 @@ export class ScreenDesigner {
     });
     document.getElementById("btnBiBulkTable")?.addEventListener("click", () => this.openBulkPropertyTableModal(false));
     document.getElementById("btnBiFindReplace")?.addEventListener("click", () => this.openScreenFindReplaceModal());
+    document.getElementById("btnBiVarAudit")?.addEventListener("click", () => this.openVarsUsageModal());
     document.getElementById("btnBiStyleBrush")?.addEventListener("click", () => {
       if (this.styleBrush) {
         this._setStyleBrush(null);
@@ -4173,6 +4175,298 @@ export class ScreenDesigner {
   }
 
   /**
+   * 借鉴 Qt Designer QFormLayout：将多选的标签与输入控件一键排布为左标签(右对齐)+右输入(左对齐同宽)标准双列表单
+   */
+  arrangeAsFormLayout(opts = {}) {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id) && !w.locked);
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个未锁定组件再执行表单双列对齐", "info");
+      return { ok: false, rowCount: 0, count: 0 };
+    }
+    const baseParent = list[0].parentId || null;
+    if (list.some((w) => (w.parentId || null) !== baseParent)) {
+      showToast("表单双列对齐仅支持同一父容器（或同一画布层级）内的组件", "warn");
+      return { ok: false, rowCount: 0, count: 0 };
+    }
+
+    const colGap = Number(opts.colGap ?? 12);
+    const rowGap = Number(opts.rowGap ?? 10);
+    const originX = Math.min(...list.map((w) => Number(w.x || 0)));
+    const originY = Math.min(...list.map((w) => Number(w.y || 0)));
+
+    const byPos = (a, b) => (Math.abs((a.y || 0) - (b.y || 0)) > 16 ? (a.y || 0) - (b.y || 0) : (a.x || 0) - (b.x || 0));
+    const labels = list.filter((w) => w.type === "ctrl_label").sort(byPos);
+    const fields = list.filter((w) => w.type !== "ctrl_label").sort(byPos);
+    const pairs = [];
+    if (labels.length && fields.length) {
+      const rowsCnt = Math.max(labels.length, fields.length);
+      for (let i = 0; i < rowsCnt; i++) {
+        pairs.push([labels[i] || null, fields[i] || null]);
+      }
+    } else {
+      const sorted = [...list].sort(byPos);
+      for (let i = 0; i < sorted.length; i += 2) {
+        pairs.push([sorted[i] || null, sorted[i + 1] || null]);
+      }
+    }
+
+    const leftItems = pairs.map((p) => p[0]).filter(Boolean);
+    const rightItems = pairs.map((p) => p[1]).filter(Boolean);
+    const labelW = Number(opts.labelWidth || Math.max(72, ...leftItems.map((w) => Number(w.w || 90))));
+    const fieldW = Number(opts.fieldWidth || (rightItems.length ? Math.max(120, ...rightItems.map((w) => Number(w.w || 160))) : 160));
+
+    this.snapshot(`表单双列对齐 (${pairs.length} 行)`);
+    let curY = originY;
+    pairs.forEach(([lbl, fld]) => {
+      const lh = lbl ? Number(lbl.h || 32) : 0;
+      const fh = fld ? Number(fld.h || 32) : 0;
+      const rowH = Math.max(lh, fh, 28);
+      if (lbl) {
+        lbl.x = Math.round(originX);
+        lbl.y = Math.round(curY + (rowH - lh) / 2);
+        lbl.w = Math.round(labelW);
+        if (lbl.type === "ctrl_label") {
+          lbl.style = { ...(lbl.style || {}), align: "right" };
+        }
+        this._patchWidgetGeomDom?.(lbl);
+      }
+      if (fld) {
+        fld.x = Math.round(originX + labelW + colGap);
+        fld.y = Math.round(curY + (rowH - fh) / 2);
+        fld.w = Math.round(fieldW);
+        this._patchWidgetGeomDom?.(fld);
+      }
+      curY += rowH + rowGap;
+    });
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已按 QFormLayout 双列排布 ${pairs.length} 行表单控件`, "ok");
+    return { ok: true, rowCount: pairs.length, count: list.length };
+  }
+
+  /**
+   * 借鉴 IDE 变量引用追踪：扫描全大屏内存变量 (config.vars) 的定义、读取点与写入点，检测未定义引用与孤立变量
+   */
+  inspectMemoryVarsUsage() {
+    const cfg = this.dashboard?.config || {};
+    const definedVars = (cfg.vars && typeof cfg.vars === "object") ? cfg.vars : {};
+    const pages = this.pages || [];
+    const widgetLoc = new Map();
+    const map = new Map();
+    const ensure = (name) => {
+      const k = String(name || "").trim();
+      if (!k) return null;
+      if (!map.has(k)) {
+        const isDef = Object.prototype.hasOwnProperty.call(definedVars, k);
+        map.set(k, {
+          name: k,
+          defined: isDef,
+          initValue: isDef ? definedVars[k] : undefined,
+          readCount: 0,
+          writeCount: 0,
+          refs: [],
+        });
+      }
+      return map.get(k);
+    };
+
+    Object.keys(definedVars).forEach((k) => ensure(k));
+
+    const tplRe = /\{\{\s*vars\.([A-Za-z0-9_\-]+)\s*\}\}/g;
+    const scanTpl = (str, pageIdx, pageName, w, source) => {
+      if (typeof str !== "string" || !str.includes("vars.")) return;
+      tplRe.lastIndex = 0;
+      let m;
+      while ((m = tplRe.exec(str)) !== null) {
+        const rec = ensure(m[1]);
+        if (!rec) continue;
+        rec.readCount++;
+        rec.refs.push({ pageIdx, pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.type, kind: "read", source });
+      }
+    };
+
+    const inputTypes = new Set(["ctrl_input", "ctrl_select", "ctrl_spinbox", "ctrl_slider", "ctrl_switch", "ctrl_checkbox", "ctrl_radio", "ctrl_date", "ctrl_textarea", "ctrl_dial"]);
+    pages.forEach((pg, pIdx) => {
+      const pName = pg.name || `第 ${pIdx + 1} 页`;
+      (pg.widgets || []).forEach((w) => {
+        widgetLoc.set(w.id, { pageIdx: pIdx, pageName: pName, widget: w });
+        const bv = w.style?.bindVar || w.bindVar;
+        if (bv) {
+          const rec = ensure(bv);
+          if (rec) {
+            rec.readCount++;
+            rec.refs.push({ pageIdx: pIdx, pageName: pName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.type, kind: "read", source: "bindVar" });
+            if (inputTypes.has(w.type)) {
+              rec.writeCount++;
+              rec.refs.push({ pageIdx: pIdx, pageName: pName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.type, kind: "write", source: "bindVar(双向)" });
+            }
+          }
+        }
+        scanTpl(w.title, pIdx, pName, w, "title");
+        if (w.style && typeof w.style === "object") {
+          ["text", "label", "subtitle", "placeholder", "url", "html"].forEach((sk) => {
+            scanTpl(w.style[sk], pIdx, pName, w, `style.${sk}`);
+          });
+        }
+      });
+    });
+
+    const ixList = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    const exprVarRe = /\bvars\.([A-Za-z0-9_\-]+)\b/g;
+    ixList.forEach((ix) => {
+      if (!ix) return;
+      const loc = widgetLoc.get(ix.sourceId) || { pageIdx: 0, pageName: pages[0]?.name || "第 1 页", widget: { id: ix.sourceId, title: ix.sourceId || "全局联动" } };
+      const w = loc.widget;
+      const sl = String(ix.slot || "");
+      const params = ix.params || {};
+      if (["set_var", "toggle_var", "inc_var"].includes(sl)) {
+        const vn = params.varName || params.key || params.name;
+        const rec = ensure(vn);
+        if (rec) {
+          rec.writeCount++;
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "write", source: `联动:${sl}` });
+        }
+      } else if (sl === "batch_set_var" && params.vars && typeof params.vars === "object") {
+        const keys = Array.isArray(params.vars) ? params.vars.map((x) => x?.name || x?.key) : Object.keys(params.vars);
+        keys.forEach((vn) => {
+          const rec = ensure(vn);
+          if (!rec) return;
+          rec.writeCount++;
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "write", source: "联动:batch_set_var" });
+        });
+      }
+      // 检测条件/参数里的 vars.xxx 读取
+      const condText = [ix.condition, params.value, params.expr, params.text].filter((x) => typeof x === "string").join(" ");
+      if (condText.includes("vars.")) {
+        exprVarRe.lastIndex = 0;
+        let m;
+        while ((m = exprVarRe.exec(condText)) !== null) {
+          const rec = ensure(m[1]);
+          if (!rec) continue;
+          rec.readCount++;
+          rec.refs.push({ pageIdx: loc.pageIdx, pageName: loc.pageName, widgetId: w.id, widgetTitle: w.title || w.objectName || w.id, kind: "read", source: "联动表达式" });
+        }
+      }
+    });
+
+    const items = [...map.values()]
+      .map((it) => {
+        let status = "ok";
+        if (!it.defined) status = "undefined_ref";
+        else if (it.readCount === 0 && it.writeCount === 0) status = "unused";
+        return { ...it, status };
+      })
+      .sort((a, b) => {
+        const prio = { undefined_ref: 0, unused: 1, ok: 2 };
+        return (prio[a.status] - prio[b.status]) || a.name.localeCompare(b.name);
+      });
+
+    return {
+      items,
+      summary: {
+        total: items.length,
+        definedCount: items.filter((x) => x.defined).length,
+        undefinedCount: items.filter((x) => x.status === "undefined_ref").length,
+        unusedCount: items.filter((x) => x.status === "unused").length,
+      },
+    };
+  }
+
+  /** 打开 Qt 风格「内存变量读写引用追踪与孤立体检」弹窗 */
+  openVarsUsageModal() {
+    if (!this.dashboard) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("biVarAuditModal");
+    if (old) old.remove();
+    const audit = this.inspectMemoryVarsUsage();
+    const s = audit.summary;
+
+    const mask = document.createElement("div");
+    mask.id = "biVarAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:680px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>内存变量引用追踪与体检</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bvaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <select class="ctrl-select" id="bvaFilter" style="width:155px;">
+              <option value="">全部变量 (${s.total})</option>
+              <option value="undefined_ref">未定义引用 (${s.undefinedCount})</option>
+              <option value="unused">孤立未使用 (${s.unusedCount})</option>
+              <option value="ok">正常读写 (${s.total - s.undefinedCount - s.unusedCount})</option>
+            </select>
+            <span class="mono" style="margin-left:auto;font-size:11.5px;color:var(--text-secondary);">已定义 ${s.definedCount} · 未定义引用 ${s.undefinedCount} · 孤立 ${s.unusedCount}</span>
+          </div>
+          <div id="bvaListWrap" style="max-height:360px;overflow-y:auto;border:1px solid var(--border-subtle);border-radius:4px;"></div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bvaDone">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bvaClose").onclick = close;
+    mask.querySelector("#bvaDone").onclick = close;
+
+    const filterSel = mask.querySelector("#bvaFilter");
+    const listWrap = mask.querySelector("#bvaListWrap");
+    const statusBadge = {
+      ok: `<span class="badge" style="color:#16a34a;">正常</span>`,
+      undefined_ref: `<span class="badge" style="color:#dc2626;">未定义</span>`,
+      unused: `<span class="badge" style="color:#d97706;">孤立</span>`,
+    };
+
+    const renderList = () => {
+      const f = filterSel.value;
+      const rows = f ? audit.items.filter((it) => it.status === f) : audit.items;
+      if (!rows.length) {
+        listWrap.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
+        return;
+      }
+      listWrap.innerHTML = `
+        <table class="data-table" style="width:100%;font-size:12px;border-collapse:collapse;">
+          <thead>
+            <tr>
+              <th style="padding:5px 8px;text-align:left;vertical-align:middle;">变量名</th>
+              <th style="padding:5px 8px;text-align:left;width:96px;vertical-align:middle;">初始值</th>
+              <th style="padding:5px 8px;text-align:center;width:72px;vertical-align:middle;">读 / 写</th>
+              <th style="padding:5px 8px;text-align:center;width:62px;vertical-align:middle;">状态</th>
+              <th style="padding:5px 8px;text-align:left;vertical-align:middle;">引用定位</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((it) => `
+              <tr>
+                <td class="mono" style="padding:4px 8px;font-weight:700;color:var(--accent);vertical-align:middle;">${escH(it.name)}</td>
+                <td class="mono" style="padding:4px 8px;color:var(--text-secondary);vertical-align:middle;">${it.defined ? escH(JSON.stringify(it.initValue)) : "—"}</td>
+                <td class="mono" style="padding:4px 8px;text-align:center;vertical-align:middle;">${it.readCount} / ${it.writeCount}</td>
+                <td style="padding:4px 8px;text-align:center;vertical-align:middle;">${statusBadge[it.status]}</td>
+                <td style="padding:4px 8px;vertical-align:middle;">
+                  ${it.refs.length ? it.refs.slice(0, 4).map((rf) => `<button type="button" class="btn btn-xs" style="margin:1px 2px;" data-bva-jump="${rf.pageIdx}:${escH(rf.widgetId)}" title="${escH(rf.pageName)} · ${escH(rf.source)}">${rf.kind === "write" ? "✎" : "👁"} ${escH(String(rf.widgetTitle).slice(0, 10))}</button>`).join("") : "—"}
+                </td>
+              </tr>`).join("")}
+          </tbody>
+        </table>`;
+      listWrap.querySelectorAll("[data-bva-jump]").forEach((btn) => {
+        btn.onclick = () => {
+          const raw = btn.dataset.bvaJump;
+          const sepIdx = raw.indexOf(":");
+          const pIdx = Number(raw.slice(0, sepIdx));
+          const wid = raw.slice(sepIdx + 1);
+          if (wid && this.locateWidgetAcrossPages(pIdx, wid)) close();
+        };
+      });
+    };
+    filterSel.onchange = renderList;
+    renderList();
+  }
+
+  /**
    * 借鉴 Qt / 专业排版工具：一键互换恰好选中的 2 个同层级未锁定组件的位置（在弹性布局内同步互换 layoutOrder）
    */
   swapSelectedWidgets() {
@@ -6985,6 +7279,7 @@ export class ScreenDesigner {
       { id: "save_snippet", label: "收藏为复用模块" },
       { id: "export_frag", label: "📤 导出局部片段 (JSON)…" },
       ...(this.multiSelected && this.multiSelected.size === 2 ? [{ id: "swap_two", label: "⇄ 互换两选中组件位置" }] : []),
+      ...(this.multiSelected && this.multiSelected.size >= 2 ? [{ id: "form_layout", label: "⊟ 表单双列对齐 (QFormLayout)" }] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
       { sep: true },
@@ -7253,6 +7548,8 @@ export class ScreenDesigner {
         this.openFragmentIoModal("export");
       } else if (act === "swap_two") {
         this.swapSelectedWidgets();
+      } else if (act === "form_layout") {
+        this.arrangeAsFormLayout();
       } else if (act === "group") {
         this.groupSelected();
       } else if (act === "ungroup") {

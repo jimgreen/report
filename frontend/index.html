@@ -739,6 +739,10 @@
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareSheets" title="逐格比对工作簿中任意两张工作表的值与公式差异并可导出报告表">表间比对</button>
                   </div>
                   <div class="rib-stack">
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="groupBySummary" title="按指定分组列对选区所有数值列执行 SUM/AVG/MAX/MIN 聚合生成汇总新表">分组聚合</button>
+                    <button type="button" class="rib-sm-btn" data-rrib-cmd="highlightOutliers" title="基于四分位距 (IQR) 自动检出选区偏高/偏低离群异常值并高亮批注">离群体检</button>
+                  </div>
+                  <div class="rib-stack">
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="compareData" title="对比选中两列数据并标黄高亮差异单元格">数据对比</button>
                     <button type="button" class="rib-sm-btn" data-rrib-cmd="openSubtotalWizard" title="可视化配置分组小计汇总列">分类汇总</button>
                   </div>
@@ -1109,6 +1113,7 @@
               <span class="rib-mini-sep"></span>
               <button type="button" class="rib-sm-btn" data-bi-mact="group" title="组合选中组件 (Ctrl+G)">编组</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="bulk_table" title="在紧凑表格中一屏批量修改选中组件坐标、尺寸、对象名与变量">批量表</button>
+              <button type="button" class="rib-sm-btn" data-bi-mact="form_layout" title="按 Qt QFormLayout 规范一键排布左标签右输入双列表单">表单对齐</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="copy_to_page" title="复制选中组件到其他子页" style="display:none;">复制到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="move_to_page" title="移动选中组件到其他子页（保留原ID与联动）" style="display:none;">移动到页…</button>
               <button type="button" class="rib-sm-btn" data-bi-mact="clone_all_pages" title="将选中母版组件按原坐标一键同步克隆到其余全部子页" style="display:none;">同步全部页</button>
@@ -1141,6 +1146,7 @@
               <button type="button" class="btn btn-xs" id="btnBiAutoObjName" title="按 Qt 规范一键为未命名组件批量分配合法 objectName" style="height:20px;padding:0 4px;font-weight:700;">Aa</button>
               <button type="button" class="btn btn-xs" id="btnBiBulkTable" title="批量属性表格编辑器（一屏修改全页组件坐标/宽高/对象名/绑定变量）" style="height:20px;padding:0 4px;">⊞</button>
               <button type="button" class="btn btn-xs" id="btnBiFindReplace" title="全大屏跨子页查找与批量文本替换 (Ctrl+H)" style="height:20px;padding:0 4px;">⇄</button>
+              <button type="button" class="btn btn-xs" id="btnBiVarAudit" title="全大屏内存变量 (vars) 读写引用追踪与孤立体检" style="height:20px;padding:0 4px;font-weight:700;">fx</button>
               <button type="button" class="btn btn-xs" id="btnBiLocator" title="跨页/跨弹窗快速定位对象 (Ctrl+Shift+O)" style="height:20px;padding:0 5px;">🔍</button>
             </div>
             <div class="bi-right-split" id="biRightSplit">
@@ -1678,6 +1684,10 @@
                   <button type="button" class="rib-big-btn" data-rib-cmd="mergeBrokenLines" title="智能合并 PDF/网页复制导致的段落硬断行（保留完整句末与标题列表）">
                     <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M16 12l4 0M18 10l2 2-2 2M4 18h16"/></svg>
                     <span>合并断行</span>
+                  </button>
+                  <button type="button" class="rib-big-btn" data-rib-cmd="renumberPrefixes" title="按章节分组自动重编正文中错乱或断号的 1. / （1） / 一、 等手写序号">
+                    <svg viewBox="0 0 24 24"><path d="M4 6h2v4M4 10h3M10 7h10M4 15h3l-3 4h3M10 17h10"/></svg>
+                    <span>重排序号</span>
                   </button>
                   <button type="button" class="rib-big-btn" data-rib-cmd="compareVersions" title="与历史版本逐段 Diff 对比差异">
                     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg>

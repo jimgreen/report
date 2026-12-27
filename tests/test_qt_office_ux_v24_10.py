@@ -2588,3 +2588,227 @@ console.log("ROUND15_ALL_PASS");
     )
     assert res.returncode == 0, f"Node Round-15 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "ROUND15_ALL_PASS" in res.stdout
+
+
+def test_round16_qt_formlayout_varaudit_sheet_groupby_outliers_and_doc_total_renum_runtime():
+    """第 16 轮真运行态测试：Qt 表单双列对齐与内存变量引用追踪、Excel 分组聚合与 IQR 离群体检、Word 静态表尾汇总行与手写序号重编"""
+    html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    assert 'data-bi-mact="form_layout"' in html and 'id="btnBiVarAudit"' in html
+    assert 'data-rrib-cmd="groupBySummary"' in html and 'data-rrib-cmd="highlightOutliers"' in html
+    assert 'data-rib-cmd="renumberPrefixes"' in html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 表单双列对齐 (QFormLayout) + 全大屏内存变量读写追踪与孤立体检
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr._patchWidgetGeomDom = () => {};
+scr.dashboard = {
+  id: 16,
+  config: {
+    canvas: { width: 1280, height: 740 },
+    vars: {
+      unit_name: "1号机组",
+      orphan_var: 0,
+    },
+    interactions: [
+      { id: "ix1", sourceId: "btn1", signal: "click", slot: "set_var", params: { varName: "unit_name", value: "2号机组" } },
+      { id: "ix2", sourceId: "btn1", signal: "click", slot: "set_var", params: { varName: "ghost_var", value: 1 } },
+    ],
+    pages: [{
+      name: "参数页",
+      widgets: [
+        { id: "l1", type: "ctrl_label", title: "机组名称", x: 30, y: 20, w: 80, h: 28, style: {} },
+        { id: "f1", type: "ctrl_input", title: "输入", x: 160, y: 24, w: 180, h: 32, style: { bindVar: "unit_name" } },
+        { id: "l2", type: "ctrl_label", title: "有功定值", x: 45, y: 80, w: 96, h: 28, style: {} },
+        { id: "f2", type: "ctrl_spinbox", title: "定值", x: 140, y: 76, w: 140, h: 36, style: {} },
+        { id: "btn1", type: "ctrl_button", title: "应用 {{vars.unit_name}}", x: 30, y: 150, w: 120, h: 34, style: { subtitle: "隐藏 {{vars.ghost_var}}" } },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.multiSelected = new Set(["l1", "f1", "l2", "f2"]);
+const fl = scr.arrangeAsFormLayout({ colGap: 12, rowGap: 10 });
+assert.equal(fl.ok, true);
+assert.equal(fl.rowCount, 2);
+const l1 = scr.widgets.find((x) => x.id === "l1");
+const l2 = scr.widgets.find((x) => x.id === "l2");
+const f1 = scr.widgets.find((x) => x.id === "f1");
+const f2 = scr.widgets.find((x) => x.id === "f2");
+assert.equal(l1.x, 30);
+assert.equal(l2.x, 30);
+assert.equal(l1.w, 96);
+assert.equal(l2.w, 96);
+assert.equal(l1.style.align, "right");
+assert.equal(f1.x, 30 + 96 + 12);
+assert.equal(f2.x, 30 + 96 + 12);
+assert.equal(f1.w, 180);
+assert.equal(f2.w, 180);
+
+// 内存变量引用追踪
+const va = scr.inspectMemoryVarsUsage();
+assert.equal(va.summary.total, 3);
+assert.equal(va.summary.undefinedCount, 1); // ghost_var
+assert.equal(va.summary.unusedCount, 1);    // orphan_var
+const uRec = va.items.find((x) => x.name === "unit_name");
+assert.equal(uRec.status, "ok");
+assert.equal(uRec.readCount, 2);  // bindVar + title 模板
+assert.equal(uRec.writeCount, 2); // bindVar(双向) + set_var
+const gRec = va.items.find((x) => x.name === "ghost_var");
+assert.equal(gRec.status, "undefined_ref");
+const oRec = va.items.find((x) => x.name === "orphan_var");
+assert.equal(oRec.status, "unused");
+
+// 2. Excel 分组聚合汇总新表 (GroupBy) + IQR 离群异常值检测标红
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 16,
+  config: {
+    sheets: [{
+      name: "场站发电",
+      rows: 10,
+      cols: 5,
+      cells: {
+        "0,0": { value: "区域" }, "0,1": { value: "发电量" }, "0,2": { value: "电压" },
+        "1,0": { value: "华东" }, "1,1": { value: 100 },     "1,2": { value: 220 },
+        "2,0": { value: "华北" }, "2,1": { value: 110 },     "2,2": { value: 221 },
+        "3,0": { value: "华东" }, "3,1": { value: 105 },     "3,2": { value: 219 },
+        "4,0": { value: "华北" }, "4,1": { value: 102 },     "4,2": { value: 222 },
+        "5,0": { value: "华东" }, "5,1": { value: 108 },     "5,2": { value: 220 },
+        "6,0": { value: "华北" }, "6,1": { value: 999 },     "6,2": { value: 221 }, // 明显偏高离群值
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// 先对 B2:B7 做 IQR 离群值检测
+rpt.sel = { r1: 1, c1: 1, r2: 6, c2: 1 };
+const outRes = rpt._highlightOutliersInSelection(1.5);
+assert.equal(outRes.ok, true);
+assert.equal(outRes.count, 1);
+assert.equal(outRes.highCount, 1);
+assert.deepEqual(outRes.cells, ["B7"]);
+assert.equal(rpt.sheet.cells["6,1"].style.bg, "#FEE2E2");
+assert.ok(rpt.sheet.cells["6,1"].comment.includes("偏高离群"));
+
+// 再对 A1:C7 做按「区域」求和分组聚合
+rpt.sel = { r1: 0, c1: 0, r2: 6, c2: 2 };
+const gb = rpt._buildGroupBySummarySheet({ groupCol: 0, agg: "sum", hasHeader: true });
+assert.equal(gb.ok, true);
+assert.equal(gb.sheetName, "分组汇总");
+assert.equal(gb.groupCount, 2);
+assert.equal(gb.valueCols, 2);
+assert.equal(rpt.sheet.cells["1,0"].value, "华东");
+assert.equal(rpt.sheet.cells["1,1"].value, 3);
+assert.equal(rpt.sheet.cells["1,2"].value, 313);
+assert.equal(rpt.sheet.cells["2,0"].value, "华北");
+assert.equal(rpt.sheet.cells["2,2"].value, 1211);
+assert.equal(rpt.sheet.cells["3,0"].value, "总计");
+assert.equal(rpt.sheet.cells["3,2"].value, "=SUM(C2:C3)");
+
+// 3. Word 静态表格一键插入表尾汇总行 + 正文手写序号智能重编
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.renderProps = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "第一章 工作项" },
+    { id: "p1", type: "paragraph", text: "1. 巡检主变" },
+    { id: "p2", type: "paragraph", text: "4. 校验保护" },
+    { id: "p3", type: "paragraph", text: "2. 记录负荷" },
+    { id: "h2", type: "heading", level: 1, text: "第二章 措施" },
+    { id: "p4", type: "paragraph", text: "（3）完善预案" },
+    { id: "p5", type: "paragraph", text: "（5）演练切换" },
+    { id: "p6", type: "paragraph", text: "三、总结归档" },
+    { id: "p7", type: "paragraph", text: "五、上报调度" },
+    {
+      id: "t1",
+      type: "table",
+      staticGrid: {
+        rows: 3,
+        cols: 3,
+        merges: [],
+        cells: {
+          "0,0": { display: "机组" }, "0,1": { display: "状态" }, "0,2": { display: "出力(MW)" },
+          "1,0": { display: "1#" },   "1,1": { display: "运行" }, "1,2": { display: "150" },
+          "2,0": { display: "2#" },   "2,1": { display: "运行" }, "2,2": { display: "225.5" },
+        },
+      },
+    },
+  ],
+};
+
+// 重编手写序号（按章节重置）
+const rn = doc._renumberParagraphPrefixes();
+assert.equal(rn.changedCount, 6);
+assert.equal(doc.config.blocks[1].text, "1. 巡检主变");
+assert.equal(doc.config.blocks[2].text, "2. 校验保护");
+assert.equal(doc.config.blocks[3].text, "3. 记录负荷");
+assert.equal(doc.config.blocks[5].text, "（1）完善预案");
+assert.equal(doc.config.blocks[6].text, "（2）演练切换");
+assert.equal(doc.config.blocks[7].text, "一、总结归档");
+assert.equal(doc.config.blocks[8].text, "二、上报调度");
+
+// 插入静态表格表尾汇总行并验证自动求和求值
+const tr = doc._insertStaticTableTotalRow("t1");
+assert.equal(tr.ok, true);
+assert.deepEqual(tr.sumCols, [2]);
+const tg = doc.config.blocks.find((b) => b.id === "t1").staticGrid;
+assert.equal(tg.rows, 4);
+assert.equal(tg.cells["3,0"].display, "合计");
+assert.equal(tg.cells["3,1"].display, "—");
+assert.equal(tg.cells["3,2"].formula, "=SUM(ABOVE)");
+assert.equal(Number(tg.cells["3,2"].display), 375.5);
+
+console.log("ROUND16_ALL_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-16 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND16_ALL_PASS" in res.stdout

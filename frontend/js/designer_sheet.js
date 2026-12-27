@@ -11226,6 +11226,10 @@ export class SheetDesigner {
           this._openRemoveDuplicatesModal();
         } else if (cmd === "compareSheets") {
           this._openCompareSheetsModal();
+        } else if (cmd === "groupBySummary") {
+          this._openGroupByModal();
+        } else if (cmd === "highlightOutliers") {
+          this._highlightOutliersInSelection(1.5);
         }
       }
     });
@@ -13905,6 +13909,290 @@ export class SheetDesigner {
       close();
     };
     renderCmp();
+  }
+
+  /**
+   * 借鉴 Excel / Pandas GroupBy：按指定分组列对选区全部数值列执行 SUM/AVG/MAX/MIN/COUNT 聚合，
+   * 一键生成带表头与总计行的「分组汇总」新工作表
+   */
+  _buildGroupBySummarySheet(opts = {}) {
+    if (!this.sheet || !this.report?.config?.sheets) return null;
+    const hasHeader = opts.hasHeader !== false;
+    const agg = ["sum", "avg", "max", "min", "count"].includes(opts.agg) ? opts.agg : "sum";
+    const cells = this.sheet.cells || {};
+    let { r1, c1, r2, c2 } = this.normSel;
+    if (r1 === r2 && c1 === c2) {
+      let maxR = 0; let maxC = 0;
+      Object.entries(cells).forEach(([k, v]) => {
+        if (v?.value === undefined || v?.value === null || String(v.value).trim() === "") return;
+        const [rr, cc] = k.split(",").map(Number);
+        if (rr > maxR) maxR = rr;
+        if (cc > maxC) maxC = cc;
+      });
+      r1 = 0; c1 = 0; r2 = maxR; c2 = maxC;
+    }
+    const startRow = hasHeader ? r1 + 1 : r1;
+    if (startRow > r2) {
+      showToast("选区数据行不足，无法分组聚合", "info");
+      return null;
+    }
+    const gCol = (opts.groupCol !== undefined && opts.groupCol >= c1 && opts.groupCol <= c2) ? Number(opts.groupCol) : c1;
+    const evalNum = (r, c) => {
+      let raw = this.getCell(r, c)?.value;
+      if (raw === undefined || raw === null || raw === "") return null;
+      if (typeof raw === "string" && raw.trim().startsWith("=")) {
+        const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+        if (ev !== null && ev !== undefined) raw = ev;
+      }
+      const n = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const valueCols = [];
+    for (let c = c1; c <= c2; c++) {
+      if (c === gCol) continue;
+      let hasNum = false;
+      for (let r = startRow; r <= r2; r++) {
+        if (evalNum(r, c) !== null) { hasNum = true; break; }
+      }
+      if (hasNum) valueCols.push(c);
+    }
+
+    const groups = new Map();
+    for (let r = startRow; r <= r2; r++) {
+      let rawKey = this.getCell(r, gCol)?.value;
+      if (rawKey === undefined || rawKey === null || String(rawKey).trim() === "") continue;
+      const gKey = String(rawKey).trim();
+      if (!groups.has(gKey)) {
+        groups.set(gKey, {
+          key: gKey,
+          count: 0,
+          buckets: valueCols.map(() => []),
+        });
+      }
+      const rec = groups.get(gKey);
+      rec.count++;
+      valueCols.forEach((vc, vi) => {
+        const n = evalNum(r, vc);
+        if (n !== null) rec.buckets[vi].push(n);
+      });
+    }
+    if (!groups.size) {
+      showToast("分组列无有效分组键值", "info");
+      return null;
+    }
+
+    const aggLblMap = { sum: "求和", avg: "均值", max: "最大", min: "最小", count: "计数" };
+    const aggLbl = aggLblMap[agg];
+    const calcAgg = (arr) => {
+      if (!arr.length) return 0;
+      let v = 0;
+      if (agg === "sum") v = arr.reduce((a, b) => a + b, 0);
+      else if (agg === "avg") v = arr.reduce((a, b) => a + b, 0) / arr.length;
+      else if (agg === "max") v = Math.max(...arr);
+      else if (agg === "min") v = Math.min(...arr);
+      else v = arr.length;
+      return Math.round(v * 10000) / 10000;
+    };
+
+    const sheets = this.report.config.sheets;
+    this.snapshot(`生成分组聚合汇总表 (${aggLbl})`);
+    let name = "分组汇总";
+    let seq = 2;
+    while (sheets.some((s) => s.name === name)) name = `分组汇总${seq++}`;
+
+    const hdrName = (c) => {
+      const hv = hasHeader ? String(this.getCell(r1, c)?.value || "").trim() : "";
+      return hv || `${colToLetters(c)}列`;
+    };
+    const outCells = {};
+    const hdrSt = { bold: true, bg: "#EFF6FF", border: true, align: "center" };
+    outCells["0,0"] = { value: hdrName(gCol), style: { ...hdrSt, align: "left" } };
+    outCells["0,1"] = { value: "记录数", style: hdrSt };
+    valueCols.forEach((vc, vi) => {
+      outCells[`0,${vi + 2}`] = { value: `${hdrName(vc)}(${aggLbl})`, style: hdrSt };
+    });
+
+    const grpList = [...groups.values()];
+    grpList.forEach((g, idx) => {
+      const r = idx + 1;
+      outCells[`${r},0`] = { value: g.key, style: { border: true, align: "left" } };
+      outCells[`${r},1`] = { value: g.count, style: { border: true, align: "right" } };
+      g.buckets.forEach((arr, vi) => {
+        outCells[`${r},${vi + 2}`] = { value: calcAgg(arr), style: { border: true, align: "right" } };
+      });
+    });
+
+    const totalR = grpList.length + 1;
+    const totSt = { bold: true, bg: "#F1F5F9", border: true, borderBottom: "double" };
+    outCells[`${totalR},0`] = { value: "总计", style: { ...totSt, align: "center" } };
+    outCells[`${totalR},1`] = { value: `=SUM(B2:B${totalR})`, style: { ...totSt, align: "right" } };
+    const totalFn = agg === "avg" ? "AVERAGE" : (agg === "max" ? "MAX" : (agg === "min" ? "MIN" : "SUM"));
+    valueCols.forEach((_, vi) => {
+      const colL = colToLetters(vi + 2);
+      outCells[`${totalR},${vi + 2}`] = { value: `=${totalFn}(${colL}2:${colL}${totalR})`, style: { ...totSt, align: "right" } };
+    });
+
+    const colWidths = { 0: 150, 1: 86 };
+    valueCols.forEach((_, vi) => { colWidths[vi + 2] = 128; });
+    sheets.push({
+      name,
+      rows: totalR + 3,
+      cols: Math.max(6, valueCols.length + 3),
+      colWidths,
+      rowHeights: {},
+      merges: [],
+      cells: outCells,
+      charts: [],
+      conditionalFormats: [],
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totalR, c2: valueCols.length + 1 };
+    this.renderAll?.();
+    showToast(`已生成「${name}」（共 ${grpList.length} 个分组、${valueCols.length} 个数值指标）`, "ok");
+    return { ok: true, sheetName: name, groupCount: grpList.length, valueCols: valueCols.length };
+  }
+
+  /** 打开 Excel 风格「分组聚合汇总」配置弹窗 */
+  _openGroupByModal() {
+    if (!this.sheet) return;
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("sheetGroupByModal");
+    if (old) old.remove();
+    let { r1, c1, r2, c2 } = this.normSel;
+    if (r1 === r2 && c1 === c2) {
+      let maxC = 0;
+      Object.keys(this.sheet.cells || {}).forEach((k) => {
+        const cc = Number(k.split(",")[1]);
+        if (cc > maxC) maxC = cc;
+      });
+      r1 = 0; c1 = 0; c2 = maxC;
+    }
+    const colOpts = [];
+    for (let c = c1; c <= c2; c++) {
+      const hv = String(this.getCell(r1, c)?.value || "").trim();
+      colOpts.push(`<option value="${c}">${colToLetters(c)} 列${hv ? ` · ${escH(hv.slice(0, 18))}` : ""}</option>`);
+    }
+    const mask = document.createElement("div");
+    mask.id = "sheetGroupByModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>分组聚合汇总 (GroupBy)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sgbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">分组列</label>
+            <select class="ctrl-select" id="sgbCol" style="flex:1;">${colOpts.join("")}</select>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">聚合方式</label>
+            <select class="ctrl-select" id="sgbAgg" style="flex:1;">
+              <option value="sum">求和 (SUM)</option>
+              <option value="avg">平均值 (AVG)</option>
+              <option value="max">最大值 (MAX)</option>
+              <option value="min">最小值 (MIN)</option>
+              <option value="count">有效计数 (COUNT)</option>
+            </select>
+          </div>
+          <div style="padding-left:76px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="sgbHdr" checked />选区首行为字段标题</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sgbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sgbRun">生成汇总新表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sgbClose").onclick = close;
+    mask.querySelector("#sgbCancel").onclick = close;
+    mask.querySelector("#sgbRun").onclick = () => {
+      this._buildGroupBySummarySheet({
+        groupCol: Number(mask.querySelector("#sgbCol").value),
+        agg: mask.querySelector("#sgbAgg").value,
+        hasHeader: mask.querySelector("#sgbHdr").checked,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 统计质量体检：基于四分位距 (IQR = Q3 - Q1) 自动检出选区离群异常值并高亮批注（单步可撤销）
+   */
+  _highlightOutliersInSelection(factor = 1.5) {
+    if (!this.sheet) return null;
+    const { r1, c1, r2, c2 } = this.normSel;
+    const samples = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        const n = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+        if (Number.isFinite(n)) samples.push({ r, c, val: n });
+      }
+    }
+    if (samples.length < 4) {
+      showToast("选区至少需要 4 个有效数值才能执行 IQR 离群值检测", "info");
+      return { ok: false, reason: "too_few", count: 0 };
+    }
+    const sorted = samples.map((s) => s.val).sort((a, b) => a - b);
+    const quantile = (arr, p) => {
+      const pos = (arr.length - 1) * p;
+      const lo = Math.floor(pos);
+      const hi = Math.ceil(pos);
+      return lo === hi ? arr[lo] : arr[lo] + (arr[hi] - arr[lo]) * (pos - lo);
+    };
+    const q1 = quantile(sorted, 0.25);
+    const q3 = quantile(sorted, 0.75);
+    const iqr = q3 - q1;
+    const k = Number(factor || 1.5);
+    const low = Math.round((q1 - k * iqr) * 10000) / 10000;
+    const high = Math.round((q3 + k * iqr) * 10000) / 10000;
+
+    const flagged = samples.filter((s) => s.val < low || s.val > high);
+    if (!flagged.length) {
+      showToast(`选区 ${samples.length} 个数值均在正常区间 [${low}, ${high}] 内`, "ok");
+      return { ok: true, count: 0, highCount: 0, lowCount: 0, q1, q3, iqr, low, high, cells: [] };
+    }
+
+    this.snapshot(`标亮离群异常值 (${flagged.length} 格)`);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    let highCount = 0; let lowCount = 0;
+    flagged.forEach(({ r, c, val }) => {
+      const key = `${r},${c}`;
+      const cur = cells[key] || { value: val };
+      const isHigh = val > high;
+      if (isHigh) highCount++; else lowCount++;
+      cells[key] = {
+        ...cur,
+        style: { ...(cur.style || {}), bg: isHigh ? "#FEE2E2" : "#FFEDD5", color: isHigh ? "#B91C1C" : "#C2410C", bold: true },
+        comment: `${isHigh ? "偏高离群" : "偏低离群"}: ${val} (正常区间 ${low} ~ ${high})`,
+      };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`检出 ${flagged.length} 个离群值（偏高 ${highCount} / 偏低 ${lowCount}，区间 ${low}~${high}）`, "warn");
+    return {
+      ok: true,
+      count: flagged.length,
+      highCount,
+      lowCount,
+      q1,
+      q3,
+      iqr,
+      low,
+      high,
+      cells: flagged.map((f) => `${colToLetters(f.c)}${f.r + 1}`),
+    };
   }
 
   /**
