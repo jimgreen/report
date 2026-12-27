@@ -10709,6 +10709,220 @@ console.log("ROUND48_NODE_PASS");
     assert "<strong>核心结论：</strong>" in html_s and "年度项目里程碑进度路线图" in html_s
 
 
+def test_round49_qt_timing_legend_sheet_topn_unit_and_doc_splitpara_risk_e2e():
+    """第 49 轮：验证 Qt 轮播刷新总控与状态图例条、Excel Top-N 合并其他与单位量级换算同步表头、Word 超长段拆分与风险评估矩阵端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 轮播刷新总控策略 + 标准状态图例条（真实 ctrl_led）
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 49,
+  config: {
+    canvas: { width: 1280, height: 720, carouselSec: 0, refreshSec: 0 },
+    pages: [
+      { name: "页1", widgets: [{ id: "c1", type: "line", title: "负荷", refreshSec: 5, dataConfig: { refreshSec: 5 } }] },
+      { name: "页2", widgets: [{ id: "k1", type: "kpi", title: "出力", refreshSec: 5, dataConfig: { refreshSec: 5 } }] },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+const tp = scr.configureScreenTimingPolicy({ carouselSec: 15, refreshSec: 30, syncWidgets: "override" });
+assert.equal(tp.ok, true);
+assert.equal(tp.totalLoopSec, 30);
+assert.equal(tp.updatedWidgets, 2);
+assert.equal(scr.dashboard.config.canvas.carouselSec, 15);
+assert.equal(scr.pages[0].widgets[0].refreshSec, 30);
+assert.equal(scr.pages[1].widgets[0].dataConfig.refreshSec, 30);
+
+const lg = scr.generateStatusLegendStrip({ preset: "device", orientation: "horizontal", position: "top_right" });
+assert.equal(lg.ok, true);
+assert.equal(lg.count, 4);
+assert.equal(lg.createdIds.length, 5); // 1 shape + 4 ctrl_led
+assert.equal(scr.widgets.filter((w) => w.type === "ctrl_led" && w.groupId === lg.groupId).length, 4);
+
+// 2. Excel Top-N 合并「其他」精简新表 + 单位换算同步更新表头
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 49,
+  config: {
+    sheets: [{
+      name: "收入明细",
+      rows: 10, cols: 6,
+      cells: {
+        "0,0": { value: "站点" }, "0,1": { value: "营收(元)" },
+        "1,0": { value: "A站" },  "1,1": { value: 500000 },
+        "2,0": { value: "B站" },  "2,1": { value: 300000 },
+        "3,0": { value: "C站" },  "3,1": { value: 120000 },
+        "4,0": { value: "D站" },  "4,1": { value: 50000 },
+        "5,0": { value: "E站" },  "5,1": { value: 30000 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 5, c2: 1 };
+const uc = rpt._convertUnitWithHeader({ preset: "yuan_to_wy", mode: "formula", decimals: 2 });
+assert.equal(uc.ok, true);
+assert.equal(uc.count, 5);
+assert.equal(uc.header, "营收(万元)");
+assert.equal(rpt.sheet.cells["0,2"].value, "营收(万元)");
+assert.equal(rpt.sheet.cells["1,2"].value, "=ROUND(B2/10000, 2)");
+
+// 生成 Top 3 + 其他（含 2 项）精简新表
+rpt.sel = { r1: 0, c1: 0, r2: 5, c2: 1 };
+const tn = rpt._buildTopNWithOthersSheet({ labelCol: 0, valCol: 1, topN: 3 });
+assert.equal(tn.ok, true);
+assert.equal(tn.keptCount, 3);
+assert.equal(tn.othersCount, 2);
+assert.equal(tn.othersSum, 80000);
+assert.equal(rpt.sheet.name, "Top3精简汇总");
+assert.equal(rpt.sheet.cells["4,1"].value, "其他（含 2 项）");
+assert.equal(rpt.sheet.cells["4,2"].value, 80000);
+assert.equal(rpt.sheet.cells["5,2"].value, "=SUM(C2:C5)");
+
+// 3. Word 超长正文按自然句末智能拆分多段 + 风险评估矩阵表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    {
+      id: "p_wall", type: "paragraph",
+      text: "第一句描述全网运行总体平稳。第二句说明高峰时段负荷裕度充足！第三句总结新能源消纳率创历史新高。第四句部署下阶段检修消缺重点。第五句提出迎峰度冬保供工作要求。",
+      style: { firstLineIndent: 2 },
+    },
+  ],
+};
+doc.selectedId = "p_wall";
+const sp = doc._splitLongParagraphs({ scope: "active", sentencesPerPara: 2 });
+assert.equal(sp.ok, true);
+assert.equal(sp.splitSourceCount, 1);
+assert.equal(sp.addedBlocks, 2); // 5 句按每 2 句拆成 3 段（2+2+1）
+assert.equal(doc.config.blocks.length, 3);
+assert.equal(doc.config.blocks[0].text, "第一句描述全网运行总体平稳。第二句说明高峰时段负荷裕度充足！");
+assert.equal(doc.config.blocks[2].style.firstLineIndent, 2); // 完整继承原样式
+
+const rm = doc._insertRiskMatrixTable({ preset: "power" });
+assert.equal(rm.ok, true);
+const rmTbl = doc.config.blocks.find((b) => b.id === rm.tableId);
+assert.equal(rmTbl.staticGrid.rows, 5);
+assert.equal(rmTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(rmTbl.staticGrid.colWidths), false);
+assert.equal(rmTbl.staticGrid.cells["1,4"].display, "极高");
+assert.equal(rmTbl.staticGrid.cells["1,4"].style.bg, "#FEE2E2");
+
+// 4. 三端命令面板均收录第 49 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("timing_policy") && scrIds.includes("gen_status_legend"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("top_n_others") && shIds.includes("unit_convert_hdr"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("split_long_para") && docIds.includes("insert_risk_matrix"));
+
+console.log("ROUND49_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-49 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND49_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：元→万元 =ROUND(A2/10000, 2) 精确求值 + TopN 合计 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "单位换算",
+            "rows": 4, "cols": 3,
+            "cells": {
+                "0,0": {"value": "营收(元)"}, "0,1": {"value": "营收(万元)"},
+                "1,0": {"value": 500000}, "1,1": {"value": "=ROUND(A2/10000, 2)"},
+                "2,0": {"value": 123456}, "2,1": {"value": "=ROUND(A3/10000, 2)"},
+                "3,0": {"value": "合计"},   "3,1": {"value": "=SUM(B2:B3)"},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["B2"].value) - 50.0) < 1e-6
+    assert abs(float(ws["B3"].value) - 12.35) < 1e-6
+    assert abs(float(ws["B4"].value) - 62.35) < 1e-6
+
+    # 6. Word 风险评估矩阵双线真导出 (.docx + .html) 反读
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_rm", "type": "table", "title": "电力运行安全风险评估与管控矩阵", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 54, "1": 166, "2": 58, "3": 58, "4": 68, "5": 216},
+                "cells": {
+                    "0,0": {"display": "编号"}, "0,1": {"display": "风险事件"}, "0,2": {"display": "概率"}, "0,3": {"display": "影响"}, "0,4": {"display": "风险等级"}, "0,5": {"display": "管控措施"},
+                    "1,0": {"display": "R-01"}, "1,1": {"display": "主变重载油温越限"}, "1,2": {"display": "高"}, "1,3": {"display": "严重"}, "1,4": {"display": "极高", "style": {"bg": "#FEE2E2", "bold": True}}, "1,5": {"display": "提前投入辅助风冷"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round49_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 电力运行安全风险评估与管控矩阵" in xml_s and "主变重载油温越限" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round49_doc").decode("utf-8")
+    assert "电力运行安全风险评估与管控矩阵" in html_s and "提前投入辅助风冷" in html_s
+
+
+
 
 
 

@@ -5642,6 +5642,8 @@ export class ScreenDesigner {
       { id: "batch_transform", label: "多选组件批量像素微调与统一尺寸 (ΔX/ΔY/W/H)", kbd: "", kw: "微调 坐标 偏移 统一 宽高 尺寸 transform delta", run: () => this.openBatchTransformModal() },
       { id: "unify_size", label: "多选组件一键统一宽高 (最大 / 最小 / 平均尺寸)", kbd: "", kw: "统一 尺寸 等宽 等高 最大 最小 平均 unify size", run: () => this.openUnifySizeModal() },
       { id: "batch_refresh", label: "全大屏 / 本页定时刷新周期一键批量调整", kbd: "", kw: "刷新 周期 轮询 定时 频率 refresh interval polling", run: () => this.openBatchRefreshModal() },
+      { id: "timing_policy", label: "大屏多页轮播节奏与全局刷新总控策略配置", kbd: "", kw: "轮播 自动切换 全局刷新 周期 节流 carousel timing policy", run: () => this.openTimingPolicyModal() },
+      { id: "gen_status_legend", label: "一键生成组态「标准状态图例条」 (正常/预警/告警/离线)", kbd: "", kw: "图例 状态 指示灯 颜色 说明 legend status led", run: () => this.openStatusLegendModal() },
       { id: "layout_audit", label: "全大屏组件越界与重叠几何体检", kbd: "", kw: "越界 重叠 几何 体检 audit", run: () => this.openLayoutAuditModal() },
       { id: "audit_placeholders", label: "全大屏上线前交付体检 (死按钮 / 未绑数据 / 占位词)", kbd: "", kw: "体检 死按钮 占位词 未绑定 上线 交付 检查 audit placeholder dead", run: () => this.openScreenPlaceholderAuditModal() },
       { id: "gen_dashboard_skeleton", label: "一键生成经典指挥大屏「整页骨架蓝图」 (总览/四象限/三栏)", kbd: "", kw: "骨架 蓝图 模板 整页 指挥舱 总览 四象限 skeleton layout", run: () => this.openDashboardSkeletonModal() },
@@ -11179,6 +11181,257 @@ export class ScreenDesigner {
         layout: mask.querySelector("#bdskLayout").value,
         theme: mask.querySelector("#bdskTheme").value,
         clearCurrent: clrChk.checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴指挥大屏上线性能调优：一站式配置画布级多页轮播间隔 (carouselSec) 与全局定时刷新周期 (refreshSec)，
+   * 并可选将全大屏数据组件统一清零跟随全局或强制覆写（单步撤销）
+   * @param {object} opts { carouselSec?: number, refreshSec?: number, syncWidgets?: 'keep'|'inherit'|'override' }
+   */
+  configureScreenTimingPolicy(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, updatedWidgets: 0 };
+    const cfg = this.dashboard.config;
+    cfg.canvas = cfg.canvas || { width: 1280, height: 740, gridSize: 10 };
+    const carouselSec = Math.max(0, Math.min(3600, Math.round(Number(opts.carouselSec ?? cfg.canvas.carouselSec ?? 0))));
+    const refreshSec = Math.max(0, Math.min(3600, Math.round(Number(opts.refreshSec ?? cfg.canvas.refreshSec ?? 0))));
+    const syncWidgets = ["keep", "inherit", "override"].includes(opts.syncWidgets) ? opts.syncWidgets : "keep";
+    const pages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const dataTypes = new Set(["line", "bar", "pie", "area", "scatter", "radar", "gauge", "kpi", "table", "funnel", "heatmap", "treemap", "sankey"]);
+
+    this.snapshot(`配置大屏轮播(${carouselSec}s)与全局刷新(${refreshSec}s)策略`);
+    cfg.canvas.carouselSec = carouselSec;
+    cfg.canvas.refreshSec = refreshSec;
+
+    let updatedWidgets = 0;
+    if (syncWidgets !== "keep") {
+      const targetSec = syncWidgets === "inherit" ? 0 : refreshSec;
+      pages.forEach((pg) => {
+        (pg.widgets || []).forEach((w) => {
+          if (!w || !dataTypes.has(w.type)) return;
+          w.refreshSec = targetSec;
+          if (w.dataConfig && typeof w.dataConfig === "object") w.dataConfig.refreshSec = targetSec;
+          updatedWidgets++;
+        });
+      });
+    }
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    const totalLoop = carouselSec > 0 ? pages.length * carouselSec : 0;
+    showToast(
+      `已更新总控策略：轮播 ${carouselSec ? `${carouselSec}s/页（整轮 ${totalLoop}s）` : "关闭"} · 全局刷新 ${refreshSec ? `${refreshSec}s` : "关闭"}${updatedWidgets ? ` · 同步 ${updatedWidgets} 个组件` : ""}`,
+      "ok"
+    );
+    return { ok: true, carouselSec, refreshSec, totalLoopSec: totalLoop, updatedWidgets };
+  }
+
+  /** 打开「大屏多页轮播节奏与全局刷新总控策略」弹窗 */
+  openTimingPolicyModal() {
+    if (!this.dashboard?.config) return;
+    const c = this.dashboard.config.canvas || {};
+    const curCar = Number(c.carouselSec || 0);
+    const curRef = Number(c.refreshSec || 0);
+    const pgCnt = (this.pages || []).length || 1;
+    const old = document.getElementById("biTimingPolicyModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biTimingPolicyModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>轮播节奏与全局刷新总控 (${pgCnt} 子页)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="btpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>多子页自动轮播间隔</span>
+              <select id="btpCarousel" class="input-sm mono">
+                ${[[0, "关闭轮播"], [10, "10 秒 / 页"], [15, "15 秒 / 页"], [30, "30 秒 / 页"], [60, "60 秒 / 页"]].map(([v, l]) => `<option value="${v}" ${v === curCar ? "selected" : ""}>${l}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>全局定时刷新周期</span>
+              <select id="btpRefresh" class="input-sm mono">
+                ${[[0, "关闭自动刷新"], [5, "5 秒（高频）"], [10, "10 秒"], [30, "30 秒（推荐）"], [60, "60 秒"], [300, "300 秒（5 分钟）"]].map(([v, l]) => `<option value="${v}" ${v === curRef ? "selected" : ""}>${l}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>对全屏数据组件独立刷新周期的处理</span>
+            <select id="btpSync" class="input-sm">
+              <option value="keep" selected>保持各组件已有独立周期不变</option>
+              <option value="inherit">清空组件独立周期（全部跟随全局）</option>
+              <option value="override">强制全部数据组件覆写为上方全局周期</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="btpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="btpRun">应用策略</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#btpClose").onclick = close;
+    mask.querySelector("#btpCancel").onclick = close;
+    mask.querySelector("#btpRun").onclick = () => {
+      const res = this.configureScreenTimingPolicy({
+        carouselSec: Number(mask.querySelector("#btpCarousel").value || 0),
+        refreshSec: Number(mask.querySelector("#btpRefresh").value || 0),
+        syncWidgets: mask.querySelector("#btpSync").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴电力接线图/机房组态标准规范：使用真实 ctrl_led + 底座 shape 一键成组生成水平或垂直「状态图例条」（单步撤销）
+   * @param {object} opts { preset?: 'device'|'load'|'project', orientation?: 'horizontal'|'vertical', position?: 'top_right'|'bottom_right' }
+   */
+  generateStatusLegendStrip(opts = {}) {
+    if (!this.dashboard?.config) return { ok: false, createdIds: [] };
+    const cfg = this.dashboard.config;
+    const cw = Math.max(480, Number(cfg.canvas?.width || cfg.width || 1280));
+    const ch = Math.max(300, Number(cfg.canvas?.height || cfg.height || 720));
+    const preset = ["device", "load", "project"].includes(opts.preset) ? opts.preset : "device";
+    const vertical = opts.orientation === "vertical";
+    const pos = opts.position === "bottom_right" ? "bottom_right" : "top_right";
+
+    const itemsMap = {
+      device: [
+        { status: "ok", label: "正常运行" },
+        { status: "warn", label: "预警关注" },
+        { status: "crit", label: "严重告警" },
+        { status: "off", label: "离线检修" },
+      ],
+      load: [
+        { status: "ok", label: "经济负荷" },
+        { status: "warn", label: "重载预警" },
+        { status: "crit", label: "越限过载" },
+      ],
+      project: [
+        { status: "ok", label: "按期推进" },
+        { status: "warn", label: "轻度滞后" },
+        { status: "crit", label: "高危阻塞" },
+      ],
+    };
+    const items = itemsMap[preset];
+    const itemW = 92;
+    const itemH = 26;
+    const pad = 8;
+    const gap = 6;
+    const boxW = vertical ? (itemW + pad * 2) : (pad * 2 + items.length * itemW + Math.max(0, items.length - 1) * gap);
+    const boxH = vertical ? (pad * 2 + items.length * itemH + Math.max(0, items.length - 1) * gap) : (itemH + pad * 2);
+    const bx = Math.max(8, cw - boxW - 16);
+    const by = pos === "bottom_right" ? Math.max(8, ch - boxH - 44) : 68;
+
+    const ts = Date.now().toString(36);
+    const grpId = `grp_leg_${ts}`;
+    let maxZ = Math.max(...(this.widgets || []).map((w) => Number(w.zIndex || 1)), 1);
+    const created = [
+      {
+        id: `w_leg_bg_${ts}`,
+        type: "shape",
+        title: "状态图例底座",
+        objectName: `legendBg_${ts.slice(-4)}`,
+        groupId: grpId,
+        x: bx,
+        y: by,
+        w: boxW,
+        h: boxH,
+        zIndex: ++maxZ,
+        style: { shapeType: "rect", bg: "#F8FAFC", borderColor: "#CBD5E1", borderWidth: 1, borderRadius: 6 },
+      },
+    ];
+    items.forEach((it, idx) => {
+      const ix = vertical ? (bx + pad) : (bx + pad + idx * (itemW + gap));
+      const iy = vertical ? (by + pad + idx * (itemH + gap)) : (by + pad);
+      created.push({
+        id: `w_leg_led_${ts}_${idx}`,
+        type: "ctrl_led",
+        title: it.label,
+        objectName: `legendLed_${idx + 1}_${ts.slice(-3)}`,
+        groupId: grpId,
+        x: ix,
+        y: iy,
+        w: itemW,
+        h: itemH,
+        zIndex: ++maxZ,
+        style: { status: it.status, label: it.label, fontSize: 12, transparent: true },
+      });
+    });
+
+    this.snapshot(`生成标准状态图例条 (${items.length} 态)`);
+    created.forEach((w) => this.widgets.push(w));
+    const createdIds = created.map((w) => w.id);
+    this.selectedId = createdIds[0];
+    this.multiSelected = new Set(createdIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已生成 ${items.length} 态标准状态图例条`, "ok");
+    return { ok: true, groupId: grpId, count: items.length, createdIds };
+  }
+
+  /** 打开「一键生成组态标准状态图例条」弹窗 */
+  openStatusLegendModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biStatusLegendModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biStatusLegendModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成组态标准状态图例条</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bslClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>状态图例预设</span>
+            <select id="bslPreset" class="input-sm">
+              <option value="device" selected>设备运行四态（正常 / 预警 / 告警 / 离线）</option>
+              <option value="load">负荷分级三态（经济负荷 / 重载预警 / 越限过载）</option>
+              <option value="project">项目进度三态（按期推进 / 轻度滞后 / 高危阻塞）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>排布方向</span>
+              <select id="bslDir" class="input-sm">
+                <option value="horizontal" selected>水平横条</option>
+                <option value="vertical">垂直竖条</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>放置位置</span>
+              <select id="bslPos" class="input-sm">
+                <option value="top_right" selected>画布右上安全区</option>
+                <option value="bottom_right">画布右下安全区</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bslCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bslRun">生成图例条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bslClose").onclick = close;
+    mask.querySelector("#bslCancel").onclick = close;
+    mask.querySelector("#bslRun").onclick = () => {
+      const res = this.generateStatusLegendStrip({
+        preset: mask.querySelector("#bslPreset").value,
+        orientation: mask.querySelector("#bslDir").value,
+        position: mask.querySelector("#bslPos").value,
       });
       if (res.ok) close();
     };

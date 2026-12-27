@@ -15284,6 +15284,8 @@ export class SheetDesigner {
       { id: "tag_freq_sheet", label: "多标签文本一键拆分生成「标签频次 Top 统计」新表", kbd: "", kw: "标签 词频 多选 拆分 频次 统计 tag split frequency", run: () => this._openTagFreqModal() },
       { id: "mean_deviation_cols", label: "选区数值列派生「较均值偏差 (Δ) + 偏离度 (%)」对标列", kbd: "", kw: "均值 偏差 偏离 对标 标杆 质控 average deviation benchmark", run: () => this._openMeanDeviationModal() },
       { id: "split_by_threshold", label: "按条件阈值一键拆分为「达标 / 待整改」两张独立子表", kbd: "", kw: "阈值 拆分 达标 异常 筛查 子表 split threshold pass fail", run: () => this._openSplitByThresholdModal() },
+      { id: "top_n_others", label: "长表一键生成「Top-N + 其余合并为『其他』」精简新表", kbd: "", kw: "topn 其他 合并 饼图 精简 帕累托 top others summary", run: () => this._openTopNOthersModal() },
+      { id: "unit_convert_hdr", label: "数值列单位量级一键换算并同步改写表头 (元↔万元 / kW→MW)", kbd: "", kw: "单位 换算 量级 万元 兆瓦 表头 同步 unit convert scale", run: () => this._openUnitConvertModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -21372,6 +21374,336 @@ export class SheetDesigner {
         threshold: mask.querySelector("#ssbtThr").value,
         passName: mask.querySelector("#ssbtPassName").value,
         failName: mask.querySelector("#ssbtFailName").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 BI 饼图/高层汇报精简汇总：按数值列降序保留前 N 项，将剩余项自动归并入「其他（含 M 项）」，
+   * 生成带占比(%)、累计占比(%)与 =SUM(...) 合计行的独立新表「TopN精简汇总」（单步撤销）
+   * @param {object} opts { labelCol?, valCol?, topN?: number }
+   */
+  _buildTopNWithOthersSheet(opts = {}) {
+    if (!this.sheet || !this.report?.config?.sheets) return { ok: false, keptCount: 0, othersCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const labelCol = Number.isInteger(opts.labelCol) ? opts.labelCol : c1;
+    const valCol = Number.isInteger(opts.valCol) ? opts.valCol : (c2 > c1 ? c2 : c1 + 1);
+    const topN = Math.max(2, Math.min(30, Math.round(Number(opts.topN || 5))));
+    if (labelCol === valCol) {
+      showToast("请指定不同的「名称列」与「数值列」", "info");
+      return { ok: false, keptCount: 0, othersCount: 0 };
+    }
+    const cells = this.sheet.cells || {};
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const agg = new Map();
+    for (let r = r1; r <= r2; r++) {
+      const nv = parseN(cells[`${r},${valCol}`]?.value);
+      if (nv === null) continue;
+      const lbl = String(cells[`${r},${labelCol}`]?.value ?? "").trim() || `项目_${r + 1}`;
+      agg.set(lbl, (agg.get(lbl) || 0) + nv);
+    }
+    if (agg.size < 2) {
+      showToast("所选区域至少需要 2 条有效数值记录才能生成 Top-N 精简汇总", "info");
+      return { ok: false, keptCount: 0, othersCount: 0 };
+    }
+
+    const sorted = [...agg.entries()].sort((a, b) => b[1] - a[1]);
+    const kept = sorted.slice(0, topN);
+    const rest = sorted.slice(topN);
+    const rowsOut = kept.map(([k, v], i) => ({ rank: String(i + 1), name: k, val: v, isOthers: false }));
+    let othersSum = 0;
+    if (rest.length) {
+      othersSum = rest.reduce((a, b) => a + b[1], 0);
+      rowsOut.push({ rank: "—", name: `其他（含 ${rest.length} 项）`, val: othersSum, isOthers: true });
+    }
+
+    const totalSum = rowsOut.reduce((a, x) => a + x.val, 0);
+    const outCells = {};
+    const hdrs = ["排名", String(cells[`${r1},${labelCol}`]?.value || "分类名称").trim(), String(cells[`${r1},${valCol}`]?.value || "数值").trim(), "占比(%)", "累计占比(%)"];
+    hdrs.forEach((h, ci) => {
+      outCells[`0,${ci}`] = {
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+
+    let cum = 0;
+    rowsOut.forEach((it, idx) => {
+      const r = idx + 1;
+      const share = totalSum !== 0 ? it.val / totalSum : 0;
+      cum += share;
+      const bg = it.isOthers ? "#FEF3C7" : (idx % 2 === 1 ? "#F8FAFC" : "");
+      const bgObj = bg ? { bg } : {};
+      outCells[`${r},0`] = { value: it.rank, style: { align: "center", border: true, bold: idx < 3, ...bgObj } };
+      outCells[`${r},1`] = { value: it.name, style: { align: "left", border: true, bold: it.isOthers || idx < 3, ...bgObj } };
+      outCells[`${r},2`] = { value: Number(it.val.toFixed(2)), style: { align: "right", border: true, format: "number2", ...bgObj } };
+      outCells[`${r},3`] = { value: Number(share.toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...bgObj } };
+      outCells[`${r},4`] = { value: Number(Math.min(1, cum).toFixed(4)), style: { align: "right", border: true, format: "percent_ratio", ...bgObj } };
+    });
+
+    const sumRow = rowsOut.length + 1;
+    outCells[`${sumRow},0`] = { value: "合计", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+    outCells[`${sumRow},1`] = { value: `共 ${sorted.length} 项（展示 Top ${kept.length}${rest.length ? ` + 其他 ${rest.length} 项` : ""}）`, style: { bold: true, align: "left", border: true, bg: "#F1F5F9" } };
+    outCells[`${sumRow},2`] = { value: `=SUM(C2:C${rowsOut.length + 1})`, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "number2", borderBottom: "double" } };
+    outCells[`${sumRow},3`] = { value: `=SUM(D2:D${rowsOut.length + 1})`, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "percent_ratio", borderBottom: "double" } };
+    outCells[`${sumRow},4`] = { value: 1, style: { bold: true, align: "right", border: true, bg: "#F1F5F9", format: "percent_ratio", borderBottom: "double" } };
+
+    const sheets = this.report.config.sheets;
+    const used = new Set(sheets.map((s) => s.name));
+    let sheetName = `Top${topN}精简汇总`;
+    let seq = 2;
+    while (used.has(sheetName)) sheetName = `Top${topN}精简汇总_${seq++}`;
+
+    this.snapshot(`生成「${sheetName}」新表`);
+    sheets.push({
+      name: sheetName,
+      rows: rowsOut.length + 4,
+      cols: 6,
+      colWidths: { "0": 62, "1": 180, "2": 116, "3": 96, "4": 106 },
+      cells: outCells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: sumRow, c2: 4 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${sheetName}」（保留 Top ${kept.length}，归并 ${rest.length} 项至「其他」）`, "ok");
+    return { ok: true, sheetName, keptCount: kept.length, othersCount: rest.length, othersSum };
+  }
+
+  /** 打开「Top-N + 其余合并为『其他』精简新表」弹窗 */
+  _openTopNOthersModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const maxCol = Math.min(Math.max(c2, Number(this.sheet.cols || 8) - 1), 30);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= maxCol; c++) {
+      const h = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${h ? ` · ${h.slice(0, 12)}` : ""}` });
+    }
+    const old = document.getElementById("sheetTopNOthersModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTopNOthersModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成「Top-N + 其他」精简汇总新表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stnoClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>分类名称列</span>
+              <select id="stnoLbl" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === c1 ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>汇总数值列</span>
+              <select id="stnoVal" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === (c2 > c1 ? c2 : Math.min(c1 + 1, maxCol)) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>保留前 N 项（其余自动归并为「其他」）</span>
+            <select id="stnoN" class="input-sm mono">
+              <option value="5" selected>Top 5 + 其他</option>
+              <option value="8">Top 8 + 其他</option>
+              <option value="10">Top 10 + 其他</option>
+              <option value="12">Top 12 + 其他</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stnoCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stnoRun">生成精简新表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stnoClose").onclick = close;
+    mask.querySelector("#stnoCancel").onclick = close;
+    mask.querySelector("#stnoRun").onclick = () => {
+      const res = this._buildTopNWithOthersSheet({
+        labelCol: Number(mask.querySelector("#stnoLbl").value),
+        valCol: Number(mask.querySelector("#stnoVal").value),
+        topN: Number(mask.querySelector("#stnoN").value || 5),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴财务/能源报表高频单位量级换算：一键将选区首列按预设因子换算（元↔万元 / kW→MW / kWh→MWh / 秒→分钟），
+   * 支持「右侧派生动态公式列 (=ROUND(B2/10000, 2))」或「原地换算」，并智能同步改写列标题中的旧单位括号（单步撤销）
+   * @param {object} opts { preset?: string, mode?: 'formula'|'inplace', decimals?: number }
+   */
+  _convertUnitWithHeader(opts = {}) {
+    if (!this.sheet) return { ok: false, count: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法执行单位量级换算", "warn");
+      return { ok: false, count: 0 };
+    }
+    const specs = {
+      yuan_to_wy: { factor: 0.0001, opExpr: "/10000", fromRe: /元/, toUnit: "万元" },
+      wy_to_yuan: { factor: 10000, opExpr: "*10000", fromRe: /万元/, toUnit: "元" },
+      kw_to_mw: { factor: 0.001, opExpr: "/1000", fromRe: /kW/i, toUnit: "MW" },
+      kwh_to_mwh: { factor: 0.001, opExpr: "/1000", fromRe: /kWh/i, toUnit: "MWh" },
+      wh_to_kwh: { factor: 0.001, opExpr: "/1000", fromRe: /Wh/i, toUnit: "kWh" },
+      sec_to_min: { factor: 1 / 60, opExpr: "/60", fromRe: /秒|s\b/i, toUnit: "分钟" },
+      ms_to_sec: { factor: 0.001, opExpr: "/1000", fromRe: /ms|毫秒/i, toUnit: "秒" },
+    };
+    const preset = Object.prototype.hasOwnProperty.call(specs, opts.preset) ? opts.preset : "yuan_to_wy";
+    const sp = specs[preset];
+    const mode = opts.mode === "inplace" ? "inplace" : "formula";
+    const dec = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = mode === "formula" ? c2 + 1 : srcCol;
+    const srcL = colToLetters(srcCol);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return mode === "formula" ? NaN : null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) rowsHit.push({ r, n });
+    }
+    if (!rowsHit.length) {
+      showToast("选区首列未检测到可换算的有效数值行", "info");
+      return { ok: false, count: 0 };
+    }
+
+    const rewriteHeader = (rawH) => {
+      const s = String(rawH || "").trim();
+      if (!s) return `换算(${sp.toUnit})`;
+      if (/[（(][^）)]+[）)]/.test(s)) {
+        return s.replace(/[（(][^）)]+[）)]/, `(${sp.toUnit})`);
+      }
+      if (sp.fromRe.test(s)) return s.replace(sp.fromRe, sp.toUnit);
+      return `${s}(${sp.toUnit})`;
+    };
+
+    this.snapshot(`单位量级换算 → ${sp.toUnit} (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && cells[`${r1 - 1},${srcCol}`]?.value ? r1 - 1 : -1);
+    let nextHeader = `换算(${sp.toUnit})`;
+    if (hdrRow >= 0) {
+      nextHeader = rewriteHeader(cells[`${hdrRow},${srcCol}`]?.value);
+      cells[`${hdrRow},${dstCol}`] = {
+        value: nextHeader,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    const pow10 = Math.pow(10, dec);
+    const fmtKey = dec === 0 ? "number0" : "number2";
+    rowsHit.forEach(({ r, n }) => {
+      const origStyle = cells[`${r},${srcCol}`]?.style || {};
+      if (mode === "formula") {
+        cells[`${r},${dstCol}`] = {
+          value: `=ROUND(${srcL}${r + 1}${sp.opExpr}, ${dec})`,
+          style: { ...origStyle, format: fmtKey, align: "right", border: true },
+        };
+      } else {
+        cells[`${r},${dstCol}`] = {
+          value: Math.round(n * sp.factor * pow10) / pow10,
+          style: { ...origStyle, format: fmtKey, align: "right", border: true },
+        };
+      }
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成单位换算为「${sp.toUnit}」（共 ${rowsHit.length} 行，列头已同步为「${nextHeader}」）`, "ok");
+    return { ok: true, dstCol, count: rowsHit.length, header: nextHeader, toUnit: sp.toUnit };
+  }
+
+  /** 打开「数值列单位量级一键换算并同步表头」弹窗 */
+  _openUnitConvertModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetUnitConvertModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetUnitConvertModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>单位量级一键换算并同步更新表头</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sucClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>换算规则预设</span>
+            <select id="sucPreset" class="input-sm">
+              <option value="yuan_to_wy" selected>元 → 万元（÷ 10,000）</option>
+              <option value="wy_to_yuan">万元 → 元（× 10,000）</option>
+              <option value="kw_to_mw">kW → MW（÷ 1,000）</option>
+              <option value="kwh_to_mwh">kWh → MWh（÷ 1,000）</option>
+              <option value="wh_to_kwh">Wh → kWh（÷ 1,000）</option>
+              <option value="sec_to_min">秒 → 分钟（÷ 60）</option>
+              <option value="ms_to_sec">毫秒 → 秒（÷ 1,000）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>输出模式</span>
+              <select id="sucMode" class="input-sm">
+                <option value="formula" selected>右侧派生动态公式列（推荐）</option>
+                <option value="inplace">原地精确覆写当前列</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>保留小数位</span>
+              <select id="sucDec" class="input-sm mono">
+                <option value="0">整数 (0 位)</option>
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+                <option value="3">3 位</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sucCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sucRun">执行换算</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sucClose").onclick = close;
+    mask.querySelector("#sucCancel").onclick = close;
+    mask.querySelector("#sucRun").onclick = () => {
+      const res = this._convertUnitWithHeader({
+        preset: mask.querySelector("#sucPreset").value,
+        mode: mask.querySelector("#sucMode").value,
+        decimals: Number(mask.querySelector("#sucDec").value ?? 2),
       });
       if (res.ok) close();
     };

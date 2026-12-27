@@ -19508,6 +19508,8 @@ export class DocDesigner {
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
       { id: "merge_broken", label: "智能合并 PDF/网页复制导致的段落硬断行", kbd: "", kw: "合并 断行 换行 pdf 粘贴", run: () => this._mergeBrokenParagraphLines() },
+      { id: "split_long_para", label: "超长正文「文字墙」按自然句末一键智能拆分为多段", kbd: "", kw: "拆分 长段 文字墙 分段 句号 可读性 split paragraph", run: () => this._openSplitLongParaModal() },
+      { id: "insert_risk_matrix", label: "一键插入「风险评估与管控矩阵表 (概率×影响=等级)」", kbd: "", kw: "风险 评估 矩阵 概率 影响 管控 安全 risk matrix iso", run: () => this._openRiskMatrixModal() },
       { id: "renumber_prefixes", label: "按章节重编正文错乱手写序号 (1. / （1） / 一、)", kbd: "", kw: "序号 编号 重排 列表", run: () => this._renumberParagraphPrefixes() },
       { id: "deep_clean_space", label: "深度净化全文冗余空格与不可见零宽字符", kbd: "", kw: "空白 空格 零宽 净化 清理", run: () => this._deepCleanDocumentWhitespace() },
       { id: "remove_all_empty", label: "一键删除全文所有纯空白段落 (保护封面与书签)", kbd: "", kw: "空段落 空行 删除 清理 empty", run: () => this._removeAllEmptyParagraphs() },
@@ -24710,6 +24712,306 @@ export class DocDesigner {
     mask.querySelector("#dmtCancel").onclick = close;
     mask.querySelector("#dmtRun").onclick = () => {
       const res = this._insertMilestoneTimelineTable({ preset: mask.querySelector("#dmtPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 长文可读性排版优化：将选中段或全文超过字数阈值的超长正文「文字墙」按自然句末标点 (。！？)
+   * 每 K 句智能拆分为结构清晰的多段正文（完整继承原段落 style，保留首段书签与批注，单步撤销）
+   * @param {object} opts { scope?: 'active'|'all', minChars?: number, sentencesPerPara?: number }
+   */
+  _splitLongParagraphs(opts = {}) {
+    if (!this.config) return { ok: false, splitSourceCount: 0, addedBlocks: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法拆分超长段落", "warn");
+      return { ok: false, splitSourceCount: 0, addedBlocks: 0 };
+    }
+    const scope = opts.scope === "active" ? "active" : "all";
+    const minChars = Math.max(40, Math.min(2000, Math.round(Number(opts.minChars || 120))));
+    const perPara = Math.max(1, Math.min(8, Math.round(Number(opts.sentencesPerPara || 2))));
+    const blks = this.config.blocks || [];
+
+    const splitSentences = (txt) => {
+      const s = String(txt || "").trim();
+      if (!s) return [];
+      const out = [];
+      const re = /[^。！？!?]+[。！？!?]+[”"’'）)]*/g;
+      let lastEnd = 0;
+      let m;
+      while ((m = re.exec(s)) !== null) {
+        const piece = m[0].trim();
+        if (piece) out.push(piece);
+        lastEnd = re.lastIndex;
+      }
+      const tail = s.slice(lastEnd).trim();
+      if (tail) {
+        if (out.length && tail.length <= 6) out[out.length - 1] += tail;
+        else out.push(tail);
+      }
+      return out;
+    };
+
+    const ts = Date.now().toString(36);
+    const nextBlocks = [];
+    let splitSourceCount = 0;
+    let addedBlocks = 0;
+    let seq = 0;
+
+    blks.forEach((b) => {
+      if (!b || b.type !== "paragraph") {
+        nextBlocks.push(b);
+        return;
+      }
+      const hitScope = scope === "all" ? String(b.text || "").trim().length >= minChars : b.id === this.selectedId;
+      if (!hitScope) {
+        nextBlocks.push(b);
+        return;
+      }
+      const sents = splitSentences(b.text || "");
+      if (sents.length <= perPara) {
+        nextBlocks.push(b);
+        return;
+      }
+      const chunks = [];
+      for (let i = 0; i < sents.length; i += perPara) {
+        chunks.push(sents.slice(i, i + perPara).join(""));
+      }
+      if (chunks.length < 2) {
+        nextBlocks.push(b);
+        return;
+      }
+      splitSourceCount++;
+      chunks.forEach((chTxt, idx) => {
+        if (idx === 0) {
+          const first = { ...b, text: chTxt };
+          delete first.html;
+          nextBlocks.push(first);
+        } else {
+          const extra = {
+            id: `b_sp_${ts}_${seq++}`,
+            type: "paragraph",
+            text: chTxt,
+            style: b.style ? JSON.parse(JSON.stringify(b.style)) : {},
+          };
+          nextBlocks.push(extra);
+          addedBlocks++;
+        }
+      });
+    });
+
+    if (!splitSourceCount) {
+      showToast(scope === "active" ? "当前选中段句数较少，无需拆分" : `全文未检测到超过 ${minChars} 字且可拆分的多句超长段落`, "info");
+      return { ok: true, splitSourceCount: 0, addedBlocks: 0 };
+    }
+
+    this._pushUndo?.(`智能拆分 ${splitSourceCount} 处超长段落 (+${addedBlocks} 段)`);
+    this.config.blocks = nextBlocks;
+    this.renderStage?.();
+    showToast(`已智能拆分 ${splitSourceCount} 处超长正文，新增 ${addedBlocks} 个段落`, "ok");
+    return { ok: true, splitSourceCount, addedBlocks };
+  }
+
+  /** 打开「超长正文文字墙按自然句末智能拆分」弹窗 */
+  _openSplitLongParaModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docSplitLongParaModal");
+    if (old) old.remove();
+    const activeIsPara = Boolean((this.config.blocks || []).find((b) => b && b.id === this.selectedId && b.type === "paragraph"));
+    const mask = document.createElement("div");
+    mask.id = "docSplitLongParaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>超长正文「文字墙」按句末智能拆分</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dslpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>处理范围</span>
+            <select id="dslpScope" class="input-sm">
+              <option value="all" ${!activeIsPara ? "selected" : ""}>全文所有超过阈值的超长正文段</option>
+              <option value="active" ${activeIsPara ? "selected" : ""}>仅拆分当前选中的正文段落</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>每段保留句数</span>
+              <select id="dslpPer" class="input-sm mono">
+                <option value="1">每 1 句独立成段</option>
+                <option value="2" selected>每 2 句合并为一段（推荐）</option>
+                <option value="3">每 3 句合并为一段</option>
+                <option value="4">每 4 句合并为一段</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>全文触发字数阈值</span>
+              <select id="dslpMin" class="input-sm mono">
+                <option value="100">≥ 100 字</option>
+                <option value="160" selected>≥ 160 字</option>
+                <option value="240">≥ 240 字</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dslpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dslpRun">智能拆分</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dslpClose").onclick = close;
+    mask.querySelector("#dslpCancel").onclick = close;
+    mask.querySelector("#dslpRun").onclick = () => {
+      const res = this._splitLongParagraphs({
+        scope: mask.querySelector("#dslpScope").value,
+        sentencesPerPara: Number(mask.querySelector("#dslpPer").value || 2),
+        minChars: Number(mask.querySelector("#dslpMin").value || 160),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 ISO 31000 / 工程安评与信息安全交付规范：一键插入 6 列「风险评估与管控矩阵表」（单步撤销）
+   * @param {object} opts { preset?: 'power'|'cyber'|'delivery' }
+   */
+  _insertRiskMatrixTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入风险评估矩阵表", "warn");
+      return { ok: false };
+    }
+    const preset = ["power", "cyber", "delivery"].includes(opts.preset) ? opts.preset : "power";
+    const tplMap = {
+      power: {
+        title: "电力运行安全风险评估与管控矩阵",
+        rows: [
+          ["R-01", "迎峰度夏期间主变持续重载导致油温越限", "高", "严重", "极高", "加密红外测温巡检，提前投入辅助风冷并备妥负荷转供预案"],
+          ["R-02", "极端雷雨大风引发架空线路跳闸故障", "中", "严重", "高", "开展防雷接地专项排查，配置应急抢修队伍 24h 待命"],
+          ["R-03", "二次保护通信通道瞬时闪断误告警", "中", "中等", "中", "启用双通道冗余热备，定期校核光端机收发光功率"],
+          ["R-04", "日常巡检记录台账手工填报延迟", "低", "轻微", "低", "全面切换移动终端扫码录入并开启自动提醒"],
+        ],
+      },
+      cyber: {
+        title: "信息系统安全风险评估与管控矩阵",
+        rows: [
+          ["S-01", "弱口令或越权接口导致敏感业务数据泄露", "中", "严重", "极高", "强制强口令与 MFA 认证，全接口实施 RBAC 最小权限校验"],
+          ["S-02", "高并发流量突增引发核心报表导出超时", "中", "较大", "高", "接入限流熔断与异步导出队列，增加热点缓存降压"],
+          ["S-03", "第三方开源依赖库爆出高危安全漏洞", "中", "中等", "中", "建立月度依赖扫描机制与应急热补丁升级窗口"],
+          ["S-04", "审计日志留存周期不足影响事后追溯", "低", "轻微", "低", "开启日志自动归档与只读转存，满足 180 天合规留存"],
+        ],
+      },
+      delivery: {
+        title: "项目交付管理风险评估与管控矩阵",
+        rows: [
+          ["P-01", "需求范围频繁变更导致关键里程碑延期", "高", "较大", "高", "实施变更控制委员会 (CCB) 审批，冻结核心交付基线"],
+          ["P-02", "外部关联接口联调配合滞后阻塞测试", "中", "较大", "高", "提前约定 Mock 契约并行开发，建立每日联调阻塞清单"],
+          ["P-03", "历史台账数据脏数据多影响迁移质量", "中", "中等", "中", "编写自动化清洗脚本与勾稽核查规则，先试迁再切流"],
+          ["P-04", "业务人员新系统操作熟练度不足", "低", "轻微", "低", "交付场景化操作手册与 F1 帮助弹窗，开展分批实操培训"],
+        ],
+      },
+    };
+    const tpl = tplMap[preset];
+    const hdrs = ["编号", "风险事件描述", "概率", "影响", "风险等级", "管控与应急措施"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, align: "center", border: true, bg: "#EFF6FF", color: "#1E3A8A" },
+      };
+    });
+
+    const lvStyle = (lv) => {
+      if (lv === "极高") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      if (lv === "高") return { bg: "#FFEDD5", color: "#C2410C", bold: true };
+      if (lv === "中") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      return { bg: "#DCFCE7", color: "#15803D", bold: true };
+    };
+
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      row.forEach((v, ci) => {
+        const st = { align: (ci === 0 || (ci >= 2 && ci <= 4)) ? "center" : "left", border: true };
+        if (ci === 0) st.bold = true;
+        if (ci === 4) Object.assign(st, lvStyle(v));
+        else if (zebra) st.bg = zebra;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_rm_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_rm_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: 6,
+        colWidths: { "0": 54, "1": 166, "2": 58, "3": 58, "4": 68, "5": 216 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset };
+  }
+
+  /** 打开「一键插入风险评估与管控矩阵表」弹窗 */
+  _openRiskMatrixModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docRiskMatrixModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docRiskMatrixModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入风险评估与管控矩阵表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="drmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>风险评估场景模板</span>
+            <select id="drmPreset" class="input-sm">
+              <option value="power" selected>电力运行安全风险评估与管控矩阵</option>
+              <option value="cyber">信息系统安全风险评估与管控矩阵</option>
+              <option value="delivery">项目交付管理风险评估与管控矩阵</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="drmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="drmRun">插入风险矩阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#drmClose").onclick = close;
+    mask.querySelector("#drmCancel").onclick = close;
+    mask.querySelector("#drmRun").onclick = () => {
+      const res = this._insertRiskMatrixTable({ preset: mask.querySelector("#drmPreset").value });
       if (res.ok) close();
     };
   }
