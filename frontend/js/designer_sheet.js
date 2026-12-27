@@ -15247,6 +15247,8 @@ export class SheetDesigner {
       { id: "extract_from_text", label: "选区混合文本智能提取 (纯数值 / 纯中文 / 括号内容)", kbd: "", kw: "提取 数字 中文 括号 清洗 extract regex", run: () => this._openExtractTextModal() },
       { id: "fill_series", label: "选区快速填充递增序列 (等差数值 / 按天 / 按月 / 季度)", kbd: "", kw: "填充 序列 等差 日期 月份 季度 fill series", run: () => this._openFillSeriesModal() },
       { id: "unpivot_sheet", label: "宽表逆透视转标准长表新表 (Power Query Unpivot)", kbd: "", kw: "逆透视 宽表 长表 维度 展开 unpivot melt", run: () => this._openUnpivotModal() },
+      { id: "pivot_sheet", label: "长表透视生成二维交叉汇总表 (Pivot Table)", kbd: "", kw: "透视表 交叉 汇总 宽表 二维 pivot crosstab", run: () => this._openPivotModal() },
+      { id: "wrap_iferror", label: "选区公式一键批量包裹 =IFERROR(..., 0) 防报错", kbd: "", kw: "防除零 报错 兜底 公式 iferror div0", run: () => this._openWrapIferrorModal() },
       { id: "split_cell_rows", label: "按分隔符拆分单元格到多行 (继承同行其余列)", kbd: "", kw: "拆行 展开 多值 分隔符 explode split rows", run: () => this._openSplitToRowsModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -16755,6 +16757,248 @@ export class SheetDesigner {
     mask.querySelector("#ssrRun").onclick = () => {
       const sep = selS.value === "custom" ? cInp.value : selS.value;
       this._splitSelectionCellToRows(sep);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 数据透视表（与 Unpivot 互为逆操作）：将选区长表（如 站点 | 月份 | 电量）
+   * 按行维度、列维度与聚合函数（sum/avg/count/max/min）一键生成带行/列总计的二维交叉透视新表（单步撤销）
+   */
+  _pivotSelectionToNewSheet(opts = {}) {
+    if (!this.sheet || !Array.isArray(this.report?.config?.sheets)) return { ok: false, rowCount: 0, colCount: 0 };
+    const { r1, c1, r2, c2 } = this.normSel;
+    const width = c2 - c1 + 1;
+    if (r2 <= r1 || width < 3) {
+      showToast("请框选包含表头且至少 3 列（行维度、列维度、值列）的长表区域", "info");
+      return { ok: false, rowCount: 0, colCount: 0 };
+    }
+    const rowIdx = Math.max(0, Math.min(width - 1, Number(opts.rowOffset ?? 0)));
+    const colIdx = Math.max(0, Math.min(width - 1, Number(opts.colOffset ?? 1)));
+    const valIdx = Math.max(0, Math.min(width - 1, Number(opts.valOffset ?? 2)));
+    const agg = String(opts.agg || "sum").toLowerCase();
+    const srcCells = this.sheet.cells || {};
+
+    const rowKeys = [];
+    const rowKeySet = new Set();
+    const colKeys = [];
+    const colKeySet = new Set();
+    const buckets = new Map(); // `${rk}||${ck}` -> number[]
+
+    for (let r = r1 + 1; r <= r2; r++) {
+      const rk = String(srcCells[`${r},${c1 + rowIdx}`]?.value ?? "").trim();
+      const ck = String(srcCells[`${r},${c1 + colIdx}`]?.value ?? "").trim();
+      if (!rk || !ck) continue;
+      if (!rowKeySet.has(rk)) { rowKeySet.add(rk); rowKeys.push(rk); }
+      if (!colKeySet.has(ck)) { colKeySet.add(ck); colKeys.push(ck); }
+      const rawV = srcCells[`${r},${c1 + valIdx}`]?.value;
+      const num = Number(String(rawV ?? "").replace(/[,¥$￥%\s]/g, ""));
+      const bk = `${rk}\u0001${ck}`;
+      if (!buckets.has(bk)) buckets.set(bk, []);
+      if (agg === "count") buckets.get(bk).push(1);
+      else if (Number.isFinite(num) && String(rawV ?? "").trim() !== "") buckets.get(bk).push(num);
+    }
+
+    if (!rowKeys.length || !colKeys.length) {
+      showToast("选区维度列无有效分组数据", "info");
+      return { ok: false, rowCount: 0, colCount: 0 };
+    }
+
+    const calcAgg = (arr) => {
+      if (!arr || !arr.length) return 0;
+      if (agg === "count") return arr.length;
+      if (agg === "avg") return Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(2));
+      if (agg === "max") return Math.max(...arr);
+      if (agg === "min") return Math.min(...arr);
+      return Number(arr.reduce((a, b) => a + b, 0).toFixed(4));
+    };
+
+    const sheets = this.report.config.sheets;
+    const exist = new Set(sheets.map((s) => s?.name));
+    let sheetName = "透视汇总";
+    let seq = 2;
+    while (exist.has(sheetName)) sheetName = `透视汇总_${seq++}`;
+
+    this.snapshot(`生成二维透视汇总表「${sheetName}」`);
+    const cells = {};
+    const hdrStyle = { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true };
+    const totStyle = { bold: true, bg: "#F1F5F9", align: "right", border: true };
+    const rowHdrTitle = String(srcCells[`${r1},${c1 + rowIdx}`]?.value ?? "行维度").trim() || "行维度";
+    const colHdrTitle = String(srcCells[`${r1},${c1 + colIdx}`]?.value ?? "列维度").trim() || "列维度";
+    cells["0,0"] = { value: `${rowHdrTitle} \\ ${colHdrTitle}`, style: hdrStyle };
+    colKeys.forEach((ck, j) => {
+      cells[`0,${j + 1}`] = { value: ck, style: hdrStyle };
+    });
+    const totColIdx = colKeys.length + 1;
+    cells[`0,${totColIdx}`] = { value: agg === "avg" ? "行均值" : "行总计", style: hdrStyle };
+
+    const firstValColL = colToLetters(1);
+    const lastValColL = colToLetters(colKeys.length);
+    const rowAggFn = agg === "avg" ? "AVERAGE" : (agg === "max" ? "MAX" : (agg === "min" ? "MIN" : "SUM"));
+
+    rowKeys.forEach((rk, i) => {
+      const r = i + 1;
+      cells[`${r},0`] = { value: rk, style: { bold: true, align: "left", border: true, bg: i % 2 === 1 ? "#F8FAFC" : "" } };
+      colKeys.forEach((ck, j) => {
+        const arr = buckets.get(`${rk}\u0001${ck}`) || [];
+        const v = arr.length ? calcAgg(arr) : 0;
+        cells[`${r},${j + 1}`] = { value: v, style: { align: "right", border: true, bg: i % 2 === 1 ? "#F8FAFC" : "" } };
+      });
+      cells[`${r},${totColIdx}`] = { value: `=${rowAggFn}(${firstValColL}${r + 1}:${lastValColL}${r + 1})`, style: totStyle };
+    });
+
+    const totRowIdx = rowKeys.length + 1;
+    cells[`${totRowIdx},0`] = { value: agg === "avg" ? "列均值" : "列总计", style: { ...totStyle, align: "center" } };
+    for (let j = 1; j <= totColIdx; j++) {
+      const colL = colToLetters(j);
+      cells[`${totRowIdx},${j}`] = { value: `=${rowAggFn}(${colL}2:${colL}${totRowIdx})`, style: totStyle };
+    }
+
+    const newSheet = {
+      name: sheetName,
+      rows: Math.max(12, totRowIdx + 4),
+      cols: Math.max(8, totColIdx + 2),
+      cells,
+    };
+    sheets.push(newSheet);
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: totRowIdx, c2: totColIdx };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${sheetName}」（${rowKeys.length} 行 × ${colKeys.length} 列交叉透视）`, "ok");
+    return { ok: true, sheetName, rowCount: rowKeys.length, colCount: colKeys.length, rowKeys, colKeys };
+  }
+
+  /** 打开「长表透视生成二维交叉汇总表」弹窗 */
+  _openPivotModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const width = c2 - c1 + 1;
+    if (width < 3) { showToast("请框选至少 3 列（行维度、列维度、值列）的长表区域", "info"); return; }
+    const colOpts = (defIdx) => Array.from({ length: width }, (_, i) => {
+      const lbl = String(this.sheet.cells?.[`${r1},${c1 + i}`]?.value ?? `第 ${i + 1} 列`).slice(0, 14);
+      return `<option value="${i}" ${i === defIdx ? "selected" : ""}>第 ${i + 1} 列 (${lbl})</option>`;
+    }).join("");
+    const old = document.getElementById("sheetPivotModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetPivotModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:380px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>长表透视生成二维交叉表 (Pivot)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spvClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>行维度列</label><select id="spvRow" class="input-sm">${colOpts(0)}</select>
+          <label>列维度列</label><select id="spvCol" class="input-sm">${colOpts(1)}</select>
+          <label>聚合值列</label><select id="spvVal" class="input-sm">${colOpts(2)}</select>
+          <label>汇总方式</label>
+          <select id="spvAgg" class="input-sm">
+            <option value="sum" selected>求和 (SUM)</option>
+            <option value="avg">平均值 (AVG)</option>
+            <option value="count">计数 (COUNT)</option>
+            <option value="max">最大值 (MAX)</option>
+            <option value="min">最小值 (MIN)</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="spvCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spvRun">生成透视表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spvClose").onclick = close;
+    mask.querySelector("#spvCancel").onclick = close;
+    mask.querySelector("#spvRun").onclick = () => {
+      this._pivotSelectionToNewSheet({
+        rowOffset: Number(mask.querySelector("#spvRow").value),
+        colOffset: Number(mask.querySelector("#spvCol").value),
+        valOffset: Number(mask.querySelector("#spvVal").value),
+        agg: mask.querySelector("#spvAgg").value,
+      });
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 报表交付除错神技：批量为选区内尚未包裹 IFERROR 的公式套上 =IFERROR(原公式, 兜底值)，防除零与错误值暴露（单步撤销）
+   */
+  _wrapSelectionFormulasWithIferror(fallback = 0) {
+    if (!this.sheet) return { ok: false, wrappedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法修改公式", "warn");
+      return { ok: false, wrappedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = this.sheet.cells || {};
+    const fbLiteral = typeof fallback === "number" || (/^[+-]?\d+(\.\d+)?$/.test(String(fallback).trim()))
+      ? String(fallback).trim()
+      : `"${String(fallback ?? "").replace(/"/g, '""')}"`;
+
+    const targets = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = cells[`${r},${c}`];
+        if (!cell || typeof cell.value !== "string") continue;
+        const s = cell.value.trim();
+        if (!s.startsWith("=") || s.length < 2) continue;
+        if (/^=\s*(IFERROR|IFNA)\s*\(/i.test(s)) continue;
+        targets.push({ cell, nextFormula: `=IFERROR(${s.slice(1).trim()}, ${fbLiteral})` });
+      }
+    }
+    if (!targets.length) {
+      showToast("选区无待包裹 IFERROR 的公式单元格", "info");
+      return { ok: false, wrappedCount: 0 };
+    }
+    this.snapshot(`选区公式批量包裹 IFERROR (${targets.length} 格)`);
+    targets.forEach(({ cell, nextFormula }) => { cell.value = nextFormula; });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已为 ${targets.length} 个公式批量包裹 =IFERROR(..., ${fbLiteral})`, "ok");
+    return { ok: true, wrappedCount: targets.length, fallback: fbLiteral };
+  }
+
+  /** 打开「选区公式批量包裹 IFERROR」参数弹窗 */
+  _openWrapIferrorModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetWrapIferrorModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetWrapIferrorModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:360px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选区公式批量包裹 IFERROR 防错</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="swiClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>兜底显示</label>
+          <select id="swiFb" class="input-sm">
+            <option value="0" selected>0 (数值零)</option>
+            <option value="—">— (短横线占位)</option>
+            <option value="">空白字符串 ("")</option>
+            <option value="N/A">N/A</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="swiCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="swiRun">批量包裹</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#swiClose").onclick = close;
+    mask.querySelector("#swiCancel").onclick = close;
+    mask.querySelector("#swiRun").onclick = () => {
+      const v = mask.querySelector("#swiFb").value;
+      this._wrapSelectionFormulasWithIferror(v === "0" ? 0 : v);
       close();
     };
   }

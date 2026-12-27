@@ -5649,6 +5649,8 @@ export class ScreenDesigner {
       { id: "wrap_tabs", label: "封装多选组件为 QTabWidget 多页签容器", kbd: "", kw: "页签 容器 封装 tab qtabwidget", run: () => this.wrapSelectionAsTabContainer() },
       { id: "rebind_field", label: "跨子页批量重绑定字段名 (数据集字段重构)", kbd: "", kw: "字段 重绑定 替换 数据集 xField yField rebind", run: () => this.openBatchRebindFieldModal() },
       { id: "export_spec", label: "生成大屏工程交付说明书 (Markdown)", kbd: "", kw: "说明书 文档 导出 markdown spec", run: () => this.openScreenSpecModal() },
+      { id: "export_mermaid", label: "导出全大屏交互与内存变量 Mermaid 架构拓扑图", kbd: "", kw: "拓扑 架构图 流程图 mermaid 联动 变量", run: () => this.openScreenMermaidModal() },
+      { id: "sync_data_binding", label: "以主选组件为母版同步数据绑定与刷新周期", kbd: "", kw: "同步 数据源 绑定 刷新周期 sync dataset binding", run: () => this.syncDataBindingFromPrimary() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
       { id: "fill_canvas_w", label: "多选顶层组件等宽平分铺满画布宽度", kbd: "", kw: "铺满 平分 等宽 画布", run: () => this.stretchSelectionToCanvasWidth() },
@@ -7225,6 +7227,183 @@ export class ScreenDesigner {
     mask.querySelector("#bptImport").onclick = () => {
       const res = this.importPageTemplate(area.value);
       if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴专业 BI/Qt 设计器：以主选组件为母版，一键将数据源绑定、横轴/分组字段及定时刷新周期同步至其余选中的未锁定组件（保留各组件独有 yField，单步撤销）
+   */
+  syncDataBindingFromPrimary() {
+    const ids = this.multiSelected && this.multiSelected.size >= 2 ? [...this.multiSelected] : [];
+    const list = (this.widgets || []).filter((w) => ids.includes(w.id));
+    if (list.length < 2) {
+      showToast("请先选中至少 2 个组件再执行数据绑定同步", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    const primary = list.find((w) => w.id === this.selectedId) || list[0];
+    const targets = list.filter((w) => w.id !== primary.id && !w.locked);
+    if (!targets.length) {
+      showToast("除母版外其余选中组件均已锁定，无法同步", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    const syncKeys = ["dataset", "datasetCode", "xField", "seriesField", "labelField", "refreshSec"];
+    const hasBinding = syncKeys.some((k) => primary[k] !== undefined && primary[k] !== "") || Boolean(primary.dataConfig?.dataset || primary.dataConfig?.datasetCode);
+    if (!hasBinding) {
+      showToast("主选组件尚未配置数据源绑定，无法同步", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    this.snapshot(`同步数据绑定配置 (${targets.length} 项)`);
+    targets.forEach((w) => {
+      syncKeys.forEach((k) => {
+        if (primary[k] !== undefined && primary[k] !== "") w[k] = primary[k];
+      });
+      if (primary.dataConfig && typeof primary.dataConfig === "object") {
+        const prevDc = w.dataConfig && typeof w.dataConfig === "object" ? w.dataConfig : {};
+        const nextDc = { ...prevDc };
+        ["dataset", "datasetCode", "xField", "seriesField", "labelField", "refreshSec"].forEach((dk) => {
+          if (primary.dataConfig[dk] !== undefined && primary.dataConfig[dk] !== "") {
+            nextDc[dk] = primary.dataConfig[dk];
+          }
+        });
+        w.dataConfig = nextDc;
+      }
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将母版数据源绑定同步至 ${targets.length} 个组件（各自 yField 保持不变）`, "ok");
+    return { ok: true, updatedCount: targets.length, primaryId: primary.id };
+  }
+
+  /**
+   * 借鉴 Qt 工程可视化交底理念：自动扫描全大屏子页、Signal-Slot 联动与内存变量读写关系，生成标准 Mermaid flowchart LR 架构源码
+   */
+  buildScreenArchitectureMermaid() {
+    const cfg = this.dashboard?.config || {};
+    const pages = this.pages || [];
+    const safeId = (raw, prefix) => `${prefix}_${String(raw || "x").replace(/[^A-Za-z0-9_]/g, "_")}`;
+    const safeLbl = (raw) => String(raw || "").replace(/["\r\n]/g, " ").trim().slice(0, 32);
+
+    const lines = ["flowchart LR"];
+    const widgetPageMap = new Map();
+    const widgetMetaMap = new Map();
+    let edgeCount = 0;
+
+    pages.forEach((pg, pIdx) => {
+      const pgNodeId = `PG_${pIdx}`;
+      lines.push(`  subgraph ${pgNodeId}["子页 ${pIdx + 1}: ${safeLbl(pg?.name || `页面${pIdx + 1}`)}"]`);
+      (pg?.widgets || []).forEach((w) => {
+        if (!w?.id) return;
+        const nId = safeId(w.id, "W");
+        widgetPageMap.set(w.id, pIdx);
+        widgetMetaMap.set(w.id, { nodeId: nId, widget: w });
+        const title = safeLbl(w.title || w.objectName || w.type || w.id);
+        lines.push(`    ${nId}["${title} (${w.type})"]`);
+      });
+      lines.push("  end");
+    });
+
+    // 内存变量节点与双向 bindVar 连线
+    const varNames = new Set(Object.keys(cfg.vars || {}));
+    (Array.isArray(cfg.varSchema) ? cfg.varSchema : []).forEach((s) => {
+      const k = String(s?.name || s?.key || "").trim();
+      if (k) varNames.add(k);
+    });
+    if (varNames.size) {
+      lines.push('  subgraph VARS["内存变量池"]');
+      varNames.forEach((v) => {
+        lines.push(`    ${safeId(v, "V")}[("${safeLbl(v)}")]`);
+      });
+      lines.push("  end");
+    }
+
+    widgetMetaMap.forEach(({ nodeId, widget }) => {
+      const bv = String(widget.style?.bindVar || widget.bindVar || "").trim();
+      if (bv) {
+        const vNode = safeId(bv.replace(/^global\./, ""), "V");
+        if (!varNames.has(bv) && !varNames.has(bv.replace(/^global\./, ""))) {
+          lines.push(`  ${vNode}[("${safeLbl(bv)}")]`);
+        }
+        lines.push(`  ${nodeId} <-->|"bindVar"| ${vNode}`);
+        edgeCount++;
+      }
+    });
+
+    // Signal-Slot 联动连线
+    const ixList = Array.isArray(cfg.interactions) ? cfg.interactions : [];
+    ixList.forEach((ix) => {
+      if (!ix || !ix.sourceId) return;
+      const src = widgetMetaMap.get(ix.sourceId);
+      if (!src) return;
+      const sig = safeLbl(ix.signal || "event");
+      const slt = safeLbl(ix.slot || "action");
+      if (ix.slot === "switch_page" && Number.isFinite(Number(ix.params?.pageIndex))) {
+        const tPg = Number(ix.params.pageIndex);
+        lines.push(`  ${src.nodeId} -->|"${sig} / switch_page"| PG_${tPg}`);
+        edgeCount++;
+      } else if (ix.slot === "set_var" && ix.params?.varName) {
+        const vNode = safeId(String(ix.params.varName).replace(/^global\./, ""), "V");
+        lines.push(`  ${src.nodeId} -->|"${sig} / set_var"| ${vNode}`);
+        edgeCount++;
+      } else if (ix.targetId && widgetMetaMap.has(ix.targetId)) {
+        const tgt = widgetMetaMap.get(ix.targetId);
+        lines.push(`  ${src.nodeId} -->|"${sig} → ${slt}"| ${tgt.nodeId}`);
+        edgeCount++;
+      }
+    });
+
+    return {
+      code: lines.join("\n"),
+      pageCount: pages.length,
+      widgetCount: widgetMetaMap.size,
+      varCount: varNames.size,
+      edgeCount,
+    };
+  }
+
+  /** 打开「全大屏交互与内存变量 Mermaid 架构拓扑图」弹窗 */
+  openScreenMermaidModal() {
+    if (!this.dashboard) return;
+    const built = this.buildScreenArchitectureMermaid();
+    const old = document.getElementById("biMermaidArchModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biMermaidArchModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:640px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大屏交互与变量架构拓扑 (Mermaid) <span class="mono" style="font-size:11px;color:var(--text-tertiary);">${built.pageCount}页 · ${built.widgetCount}组件 · ${built.edgeCount}连线</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bmaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+          <textarea id="bmaArea" class="mono" readonly style="width:100%;height:300px;font-size:12px;line-height:1.45;padding:8px;border:1px solid var(--border-subtle);border-radius:4px;background:var(--bg-surface);color:var(--text-primary);resize:vertical;"></textarea>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bmaCopy">复制 Mermaid</button>
+          <button type="button" class="btn btn-xs" id="bmaDown">下载 .mmd</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bmaOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const area = mask.querySelector("#bmaArea");
+    area.value = built.code;
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bmaClose").onclick = close;
+    mask.querySelector("#bmaOk").onclick = close;
+    mask.querySelector("#bmaCopy").onclick = async () => {
+      try { await navigator.clipboard?.writeText(area.value); showToast("已复制 Mermaid 架构源码", "ok"); }
+      catch { area.select(); document.execCommand?.("copy"); showToast("已复制 Mermaid 架构源码", "ok"); }
+    };
+    mask.querySelector("#bmaDown").onclick = () => {
+      const blob = new Blob([area.value], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `screen_${this.dashboard?.id || "arch"}_topology.mmd`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
   }
 
@@ -10059,6 +10238,7 @@ export class ScreenDesigner {
         { id: "wrap_dialog", label: "❏ 封装为标准确认/取消弹窗…" },
         { id: "wrap_tabs", label: "🗂 封装为 QTabWidget 多页签容器" },
         { id: "sync_style", label: "🎨 同步主选组件外观样式" },
+        { id: "sync_data_binding", label: "🔗 同步主选组件数据源绑定" },
       ] : []),
       ...(isChart ? [{ id: "toggle_ec", label: isEc ? "切换为轻量 Canvas 渲染" : "✦ 升级为 ECharts 渲染" }] : []),
       { id: "export_png", label: "导出此组件为 PNG" },
@@ -10361,6 +10541,8 @@ export class ScreenDesigner {
         this.wrapSelectionAsTabContainer();
       } else if (act === "sync_style") {
         this.syncStyleFromPrimary();
+      } else if (act === "sync_data_binding") {
+        this.syncDataBindingFromPrimary();
       } else if (act === "group") {
         this.groupSelected();
       } else if (act === "ungroup") {

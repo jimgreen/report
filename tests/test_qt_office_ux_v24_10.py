@@ -6197,3 +6197,228 @@ console.log("ROUND30_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "文档修订记录" in xml_s and "V1.0" in xml_s and "25.0%" in xml_s
+
+
+def test_round31_qt_syncbind_mermaid_sheet_pivot_iferror_and_doc_cref_spacing_e2e():
+    """第 31 轮全栈真运行态与真导出测试：Qt 数据绑定同步与 Mermaid 架构拓扑图、Excel 二维交叉透视表与批量 IFERROR 包裹真 .xlsx 反读、Word 交叉引用越界体检与全局行距预设真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 母版数据绑定同步（保留目标 yField）+ 全大屏 Mermaid 架构拓扑生成
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 31,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    vars: { active_station: "东区变" },
+    interactions: [
+      { id: "ix1", sourceId: "btn_go", signal: "click", slot: "switch_page", targetId: "__page__", params: { pageIndex: 1 } },
+      { id: "ix2", sourceId: "c1", signal: "click", slot: "set_var", targetId: "", params: { varName: "active_station", value: "西区变" } },
+    ],
+    pages: [
+      {
+        name: "总控页",
+        widgets: [
+          { id: "c1", type: "line", title: "有功趋势", dataset: "ds_grid", xField: "ts", yField: "mw", seriesField: "station", refreshSec: 30, style: { bindVar: "active_station" } },
+          { id: "c2", type: "bar", title: "无功对比", dataset: "ds_old", xField: "old_x", yField: "mvar", style: {} },
+          { id: "btn_go", type: "ctrl_button", title: "查看详情", style: {} },
+        ],
+      },
+      {
+        name: "详情页",
+        widgets: [{ id: "d1", type: "table", title: "明细表", style: {} }],
+      },
+    ],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "c1";
+scr.multiSelected = new Set(["c1", "c2"]);
+const sb = scr.syncDataBindingFromPrimary();
+assert.equal(sb.ok, true);
+assert.equal(sb.updatedCount, 1);
+const c2 = scr.widgets.find((w) => w.id === "c2");
+assert.equal(c2.dataset, "ds_grid");
+assert.equal(c2.xField, "ts");
+assert.equal(c2.seriesField, "station");
+assert.equal(c2.refreshSec, 30);
+assert.equal(c2.yField, "mvar"); // 目标独有指标列受保护不覆盖
+
+const mm = scr.buildScreenArchitectureMermaid();
+assert.equal(mm.pageCount, 2);
+assert.equal(mm.widgetCount, 4);
+assert.equal(mm.varCount, 1);
+assert.ok(mm.edgeCount >= 3);
+assert.ok(mm.code.startsWith("flowchart LR"));
+assert.ok(mm.code.includes("PG_0") && mm.code.includes("PG_1") && mm.code.includes("V_active_station"));
+assert.ok(mm.code.includes("switch_page") && mm.code.includes("bindVar"));
+
+// 2. Excel 长表透视生成二维交叉汇总表 + 选区公式批量包裹 IFERROR
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 31,
+  config: {
+    sheets: [{
+      name: "长表流水",
+      rows: 8,
+      cols: 5,
+      cells: {
+        "0,0": { value: "站点" }, "0,1": { value: "月份" }, "0,2": { value: "电量" }, "0,3": { value: "比率公式" },
+        "1,0": { value: "东区" }, "1,1": { value: "1月" }, "1,2": { value: 100 }, "1,3": { value: "=C2/0" },
+        "2,0": { value: "东区" }, "2,1": { value: "1月" }, "2,2": { value: 50 },  "2,3": { value: "=IFERROR(C3/10, 0)" },
+        "3,0": { value: "东区" }, "3,1": { value: "2月" }, "3,2": { value: 200 }, "3,3": { value: "=C4/2" },
+        "4,0": { value: "西区" }, "4,1": { value: "1月" }, "4,2": { value: 80 },
+        "5,0": { value: "西区" }, "5,1": { value: "2月" }, "5,2": { value: 120 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+// 批量包裹 IFERROR（跳过已包裹过的第 2 行）
+rpt.sel = { r1: 1, c1: 3, r2: 3, c2: 3 };
+const wi = rpt._wrapSelectionFormulasWithIferror(0);
+assert.equal(wi.ok, true);
+assert.equal(wi.wrappedCount, 2);
+assert.equal(rpt.sheet.cells["1,3"].value, "=IFERROR(C2/0, 0)");
+assert.equal(rpt.sheet.cells["2,3"].value, "=IFERROR(C3/10, 0)"); // 不重复包裹
+assert.equal(rpt.sheet.cells["3,3"].value, "=IFERROR(C4/2, 0)");
+
+// 生成二维交叉透视表（东区 1月=150, 2月=200; 西区 1月=80, 2月=120）
+rpt.sel = { r1: 0, c1: 0, r2: 5, c2: 2 };
+const pv = rpt._pivotSelectionToNewSheet({ rowOffset: 0, colOffset: 1, valOffset: 2, agg: "sum" });
+assert.equal(pv.ok, true);
+assert.equal(pv.sheetName, "透视汇总");
+assert.equal(pv.rowCount, 2);
+assert.equal(pv.colCount, 2);
+assert.strictEqual(rpt.sheet.cells["1,1"].value, 150);
+assert.strictEqual(rpt.sheet.cells["1,2"].value, 200);
+assert.equal(rpt.sheet.cells["1,3"].value, "=SUM(B2:C2)");
+assert.equal(rpt.sheet.cells["3,1"].value, "=SUM(B2:B3)");
+
+// 3. Word 图/表交叉引用越界体检 + 全文正文行距与段间距标准预设
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [
+    { id: "b_cov_1", type: "paragraph", text: "封面占位" },
+    { id: "p1", type: "paragraph", text: "详细负荷指标见表1，波动曲线如图1所示，异常越界参见表4及如图3。" },
+    { id: "p2", type: "paragraph", text: "第二段结论。" },
+    { id: "t1", type: "table", staticGrid: { rows: 1, cols: 1, cells: { "0,0": { display: "A" } } } },
+    { id: "ch1", type: "chart", title: "曲线" },
+  ],
+};
+const au = doc._auditDocumentCrossRefs();
+assert.equal(au.tableCount, 1);
+assert.equal(au.figureCount, 1);
+assert.equal(au.totalRefs, 4);
+assert.equal(au.brokenCount, 2);
+assert.deepEqual(au.broken.map((x) => x.match), ["参见表4", "如图3"]);
+
+const sp = doc._applyGlobalLineSpacingPreset("standard");
+assert.equal(sp.ok, true);
+assert.equal(sp.updatedCount, 2); // 跳过 b_cov_1 封面段
+assert.equal(doc.config.blocks[0].lineHeight, undefined);
+assert.equal(doc.config.blocks[1].lineHeight, 1.5);
+assert.equal(doc.config.blocks[1].spaceAfter, 6);
+assert.equal(doc.config.blocks[2].lineHeight, 1.5);
+
+// 命令面板三端均收录第 31 轮新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("sync_data_binding") && scrIds.includes("export_mermaid"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("pivot_sheet") && shIds.includes("wrap_iferror"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("audit_cross_refs") && docIds.includes("global_line_spacing"));
+
+console.log("ROUND31_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-31 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND31_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：IFERROR 除零兜底 + 透视汇总表求和真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "透视汇总",
+            "rows": 4, "cols": 4,
+            "cells": {
+                "0,0": {"value": "站点\\月份"}, "0,1": {"value": "1月"}, "0,2": {"value": "2月"}, "0,3": {"value": "行总计"},
+                "1,0": {"value": "东区"}, "1,1": {"value": 150}, "1,2": {"value": 200}, "1,3": {"value": "=SUM(B2:C2)"},
+                "2,0": {"value": "西区"}, "2,1": {"value": 80},  "2,2": {"value": 120}, "2,3": {"value": "=IFERROR(100/0, 0)"},
+            },
+        }]
+    }, {})
+    assert float(r_out["sheets"][0]["cells"]["1,3"]["display"]) == 350.0
+    assert float(r_out["sheets"][0]["cells"]["2,3"]["display"]) == 0.0
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    assert wb["透视汇总"]["D2"].value == 350
+    assert wb["透视汇总"]["D3"].value == 0
+
+    # 5. Word 套用 1.5 倍行距与段后 6pt 真 .docx 反读 <w:spacing>
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "标准报告1.5倍行距测试段落。", "lineHeight": 1.5, "spaceBefore": 0, "spaceAfter": 6},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round31_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "标准报告1.5倍行距测试段落。" in xml_s and 'w:line="360"' in xml_s and 'w:after="90"' in xml_s

@@ -19442,6 +19442,8 @@ export class DocDesigner {
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
       { id: "norm_mixed_brackets", label: "全文中文混用括号一键对称规范化 (保护英文单位)", kbd: "", kw: "括号 全角 半角 对称 规范 中文 标点 brackets", run: () => this._normalizeMixedBrackets() },
       { id: "auto_num_captions", label: "全文图 / 表题注按序自动重编号 (消除跳号错号)", kbd: "", kw: "题注 图表 编号 表1 图1 重排 caption figure table", run: () => this._autoNumberCaptions() },
+      { id: "audit_cross_refs", label: "全文图 / 表交叉引用越界体检 (见表N / 如图N)", kbd: "", kw: "交叉引用 体检 越界 见表 如图 cross reference audit", run: () => this._openCrossRefAuditModal() },
+      { id: "global_line_spacing", label: "全文正文段落行距与段间距一键套用标准预设", kbd: "", kw: "行距 段间距 排版 1.5倍 公文 报告 line spacing", run: () => this._openGlobalSpacingModal() },
       { id: "shift_headings", label: "章节 / 全文多级标题一键整体升级或降级 (H1↔H6)", kbd: "", kw: "标题 升级 降级 大纲 章节 promote demote heading", run: () => this._openShiftHeadingsModal() },
       { id: "tbl_insert_index_col", label: "当前静态表格最左侧一键插入递增序号列", kbd: "", kw: "表格 序号列 编号 插入列 index", run: () => this._runInsertIndexColOnActiveTable() },
       { id: "tbl_fmt_col_nums", label: "当前静态表格数值列一键统一千分位 / 小数位格式", kbd: "", kw: "表格 千分位 小数 百分比 货币 数值格式 number", run: () => this._openFormatTableNumModal() },
@@ -20689,6 +20691,164 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast("已插入标准「文档版本修订记录表」", "ok");
     return { ok: true, insertIndex: insertIdx, tableId: tBlk.id };
+  }
+
+  /**
+   * 借鉴长篇技术报告校审规范：扫描全文正文与标题中的「见表 N / 如表 N / 如图 N / 见图 N」交叉引用，
+   * 对照全文实际表格与图表/图片数量，精准检出越界失效引用
+   */
+  _auditDocumentCrossRefs() {
+    const blks = this.config?.blocks || [];
+    const tableCount = blks.filter((b) => b && b.type === "table").length;
+    const figureCount = blks.filter((b) => b && (b.type === "chart" || b.type === "image")).length;
+    const refRe = /(?:详见|参见|参考|见|如)\s*(表|图)\s*(\d+)/g;
+    const refs = [];
+    const broken = [];
+    blks.forEach((b, idx) => {
+      if (!b || !TEXT_FLOW_TYPES.has(b.type) || typeof b.text !== "string" || !b.text) return;
+      let m;
+      refRe.lastIndex = 0;
+      while ((m = refRe.exec(b.text)) !== null) {
+        const kind = m[1];
+        const num = Number(m[2]);
+        const limit = kind === "表" ? tableCount : figureCount;
+        const ok = num >= 1 && num <= limit;
+        const rec = {
+          blockId: b.id,
+          blockIndex: idx,
+          match: m[0],
+          kind,
+          num,
+          limit,
+          ok,
+          snippet: b.text.slice(Math.max(0, m.index - 10), m.index + m[0].length + 14),
+        };
+        refs.push(rec);
+        if (!ok) broken.push(rec);
+      }
+    });
+    return { tableCount, figureCount, totalRefs: refs.length, brokenCount: broken.length, refs, broken };
+  }
+
+  /** 打开「全文图 / 表交叉引用越界体检」弹窗 */
+  _openCrossRefAuditModal() {
+    if (!this.config) return;
+    const res = this._auditDocumentCrossRefs();
+    const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const old = document.getElementById("docCrossRefAuditModal");
+    if (old) old.remove();
+    const rowsHtml = res.refs.length
+      ? res.refs.map((r) => `
+        <tr style="${r.ok ? "" : "background:#FEF2F2;"}">
+          <td class="mono" style="text-align:center;">${escH(r.match)}</td>
+          <td style="text-align:center;font-weight:600;color:${r.ok ? "#15803D" : "#B91C1C"};">${r.ok ? "有效" : `越界 (共${r.limit})`}</td>
+          <td>${escH(r.snippet)}</td>
+          <td style="text-align:center;"><button type="button" class="btn btn-xs" data-cref-jump="${escH(r.blockId)}">定位</button></td>
+        </tr>`).join("")
+      : `<tr><td colspan="4" style="text-align:center;color:var(--text-tertiary);padding:16px;">未检测到「见表 N / 如图 N」交叉引用</td></tr>`;
+    const mask = document.createElement("div");
+    mask.id = "docCrossRefAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:600px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>图 / 表交叉引用体检 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">表:${res.tableCount} · 图:${res.figureCount} · 异常:${res.brokenCount}</span></h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcraClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:8px 12px;max-height:360px;overflow:auto;">
+          <table class="data-table" style="width:100%;font-size:12px;">
+            <thead><tr><th style="width:88px;">引用</th><th style="width:96px;">状态</th><th>上下文片段</th><th style="width:58px;">操作</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs btn-primary" id="dcraOk">关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcraClose").onclick = close;
+    mask.querySelector("#dcraOk").onclick = close;
+    mask.querySelectorAll("[data-cref-jump]").forEach((btn) => {
+      btn.onclick = () => {
+        this.selectedBlockId = btn.dataset.crefJump;
+        this.renderStage?.();
+        const el = this._getSurface?.()?.querySelector(`[data-blk-id="${btn.dataset.crefJump}"]`);
+        el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        close();
+      };
+    });
+  }
+
+  /**
+   * 借鉴 Word 全局样式集：一键统一全文正文段落的行距（lineHeight）与段前/段后间距（spaceBefore/spaceAfter，单位 pt），
+   * 自动跳过封面占位段，原生映射至 .docx <w:spacing>（单步撤销）
+   */
+  _applyGlobalLineSpacingPreset(presetKey = "standard") {
+    if (this.locked) { showToast("当前文档已锁定，无法统一行距", "warn"); return { ok: false, updatedCount: 0 }; }
+    const presets = {
+      tight: { label: "单倍紧排", lineHeight: 1.15, spaceBefore: 0, spaceAfter: 2 },
+      compact: { label: "公文紧凑", lineHeight: 1.25, spaceBefore: 0, spaceAfter: 4 },
+      standard: { label: "标准报告 (1.5倍)", lineHeight: 1.5, spaceBefore: 0, spaceAfter: 6 },
+      review: { label: "评审审阅 (1.75倍)", lineHeight: 1.75, spaceBefore: 2, spaceAfter: 8 },
+    };
+    const p = presets[presetKey] || presets.standard;
+    const targets = (this.config?.blocks || []).filter((b) =>
+      b && b.type === "paragraph" && !String(b.id || "").startsWith("b_cov_")
+    );
+    if (!targets.length) {
+      showToast("当前文档无正文段落可调整行距", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+    this._pushUndo?.(`统一全文正文行距为「${p.label}」`);
+    targets.forEach((b) => {
+      b.lineHeight = p.lineHeight;
+      b.spaceBefore = p.spaceBefore;
+      b.spaceAfter = p.spaceAfter;
+    });
+    this.renderStage?.();
+    showToast(`已将 ${targets.length} 个正文段落统一为「${p.label}」`, "ok");
+    return { ok: true, updatedCount: targets.length, preset: p };
+  }
+
+  /** 打开「全文正文段落行距与段间距标准预设」弹窗 */
+  _openGlobalSpacingModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docGlobalSpacingModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docGlobalSpacingModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:370px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>全文正文行距与段间距预设</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dgsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:grid;grid-template-columns:72px 1fr;gap:8px;align-items:center;font-size:12px;">
+          <label>排版预设</label>
+          <select id="dgsPreset" class="input-sm">
+            <option value="standard" selected>标准报告 — 1.5 倍行距 / 段后 6pt</option>
+            <option value="compact">公文紧凑 — 1.25 倍行距 / 段后 4pt</option>
+            <option value="review">评审审阅 — 1.75 倍行距 / 段后 8pt</option>
+            <option value="tight">单倍紧排 — 1.15 倍行距 / 段后 2pt</option>
+          </select>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dgsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dgsRun">应用全文</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dgsClose").onclick = close;
+    mask.querySelector("#dgsCancel").onclick = close;
+    mask.querySelector("#dgsRun").onclick = () => {
+      this._applyGlobalLineSpacingPreset(mask.querySelector("#dgsPreset").value);
+      close();
+    };
   }
 
   /**
