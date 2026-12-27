@@ -13271,6 +13271,235 @@ console.log("ROUND59_NODE_PASS");
     assert "内部资料 · 严禁外传" in html_s and "新能源场站电气备品备件清单表" in html_s
 
 
+def test_round60_qt_fitsafe_actbar_sheet_qtyprice_trim_and_doc_headaudit_sla_e2e():
+    """第 60 轮：Qt 安全区等比适配与快捷操作栏 + Excel 数量×单价加权均价与空界紧凑清理 + Word 标题层级断层修复与 SLA 矩阵表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 组件群安全区等比适配居中 (含容器子组件同步缩放) + 快捷操作工具栏
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 60,
+  config: {
+    canvas: { width: 1000, height: 600 },
+    pages: [{
+      name: "主页",
+      widgets: [
+        { id: "box1", type: "ctrl_group_box", title: "左卡", x: 10, y: 10, w: 200, h: 100 },
+        { id: "kid1", type: "kpi", title: "子卡", parentId: "box1", x: 10, y: 20, w: 80, h: 40 },
+        { id: "ch1", type: "bar", title: "右图", x: 230, y: 10, w: 230, h: 100 }, // 联合包围盒 450 x 100
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+// pad40 安全区: 920 x 520, scale = min(920/450, 520/100) = 2.044444
+const ft = scr.fitSelectionToSafeArea({ scope: "all_page", padPreset: "pad40", scaleMode: "fit" });
+assert.equal(ft.ok, true);
+assert.equal(ft.movedCount, 2);
+assert.ok(ft.scale > 2.0);
+const box1 = scr.widgets.find((w) => w.id === "box1");
+const kid1 = scr.widgets.find((w) => w.id === "kid1");
+assert.equal(box1.x, 40);
+assert.ok(box1.w > 400);
+assert.ok(kid1.w > 160);
+
+const tb = scr.generateActionToolbarStrip({ theme: "dark", dock: "top_right" });
+assert.equal(tb.ok, true);
+assert.equal(tb.widgetIds.length, 4); // 底条 + 刷新/重置/首页
+const tbBtns = scr.widgets.filter((w) => w.groupId === tb.groupId && w.type === "ctrl_button");
+assert.deepEqual(tbBtns.map((b) => b.events[0].action), ["refresh_widget", "reset_vars", "switch_page"]);
+
+// 2. Excel 数量×单价金额含税额与加权平均单价 + 纯空白行列与尾部边界紧凑清理
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 60,
+  config: {
+    sheets: [{
+      name: "采购结算",
+      rows: 80, cols: 20,
+      cells: {
+        "0,0": { value: "品名" }, "0,1": { value: "数量" }, "0,2": { value: "单价" },
+        "1,0": { value: "组件A" }, "1,1": { value: 10 }, "1,2": { value: 20 },
+        "2,0": { value: "组件B" }, "2,1": { value: 30 }, "2,2": { value: 40 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 2, c2: 2 };
+const qp = rpt._addQtyPriceAmountColumn({ taxPct: 13, appendTotal: true });
+assert.equal(qp.ok, true);
+assert.equal(qp.formulaCount, 2);
+assert.equal(qp.totalRow, 3);
+assert.equal(rpt.sheet.cells["1,3"].value, "=ROUND(B2*C2, 2)");
+assert.equal(rpt.sheet.cells["1,4"].value, "=ROUND(D2*1.13, 2)");
+assert.equal(rpt.sheet.cells["3,2"].value, "=ROUND(IF(B4=0, 0, D4/B4), 2)");
+
+// 另测试稀疏表去空行/空列与紧缩画布边界
+rpt.report.config.sheets.push({
+  name: "稀疏草稿",
+  rows: 90, cols: 25,
+  cells: {
+    "0,0": { value: "甲" }, "0,2": { value: "乙" }, // 第 1 列纯空
+    // 第 1 行纯空
+    "2,0": { value: "A1" }, "2,2": { value: "B1" },
+  },
+});
+rpt.activeSheetIdx = 1;
+const trm = rpt._trimSheetBlanksAndBounds({ removeBlankRows: true, removeBlankCols: true, shrinkBounds: true });
+assert.equal(trm.ok, true);
+assert.equal(trm.removedRows, 1);
+assert.equal(trm.removedCols, 1);
+assert.equal(rpt.sheet.cells["0,1"].value, "乙");
+assert.equal(rpt.sheet.cells["1,1"].value, "B1");
+assert.ok(rpt.sheet.rows <= 20 && rpt.sheet.cols <= 10);
+
+// 3. Word 标题层级断层体检与一键平滑修复 + SLA 服务等级矩阵表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h0", type: "heading", level: 2, text: "   " }, // 空白标题
+    { id: "h1", type: "heading", level: 2, text: "第一章 总述" }, // 首章非 H1 -> H1
+    { id: "h2", type: "heading", level: 4, text: "跳级小节" }, // H1 -> H4 跳级 -> H2
+    { id: "h3", type: "heading", level: 5, text: "子项" }, // H2 -> H5 跳级 -> H3
+  ],
+};
+const hd = doc._auditAndFixHeadingHierarchy({ removeEmpty: true });
+assert.equal(hd.ok, true);
+assert.equal(hd.removedEmpty, 1);
+assert.equal(hd.fixedCount, 3);
+assert.deepEqual(doc.config.blocks.map((b) => [b.id, b.level]), [["h1", 1], ["h2", 2], ["h3", 3]]);
+
+const sla = doc._insertSlaMatrixTable({ preset: "energy_om" });
+assert.equal(sla.ok, true);
+assert.equal(sla.rowCount, 4);
+const slaTbl = doc.config.blocks.find((b) => b.id === sla.tableId);
+assert.equal(slaTbl.staticGrid.rows, 5);
+assert.equal(slaTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(slaTbl.staticGrid.colWidths), false);
+assert.equal(slaTbl.staticGrid.cells["1,0"].display, "P1");
+assert.equal(slaTbl.staticGrid.cells["1,0"].style.bg, "#FEE2E2");
+
+// 4. 三端命令面板均收录第 60 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("fit_canvas_safe_area") && scrIds.includes("gen_action_toolbar"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("qty_price_amount_col") && shIds.includes("trim_sheet_blanks"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("audit_heading_tree") && docIds.includes("insert_sla_table"));
+
+console.log("ROUND60_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-60 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND60_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：数量×单价不含税/含税金额及加权平均单价公式精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "采购结算",
+            "rows": 4, "cols": 5,
+            "cells": {
+                "0,0": {"value": "品名"}, "0,1": {"value": "数量"}, "0,2": {"value": "单价"}, "0,3": {"value": "不含税金额"}, "0,4": {"value": "含税金额(13%)"},
+                "1,0": {"value": "组件A"}, "1,1": {"value": 10}, "1,2": {"value": 20}, "1,3": {"value": "=ROUND(B2*C2, 2)"}, "1,4": {"value": "=ROUND(D2*1.13, 2)"},
+                "2,0": {"value": "组件B"}, "2,1": {"value": 30}, "2,2": {"value": 40}, "2,3": {"value": "=ROUND(B3*C3, 2)"}, "2,4": {"value": "=ROUND(D3*1.13, 2)"},
+                "3,0": {"value": "合计"}, "3,1": {"value": "=ROUND(SUM(B2:B3), 2)"}, "3,2": {"value": "=ROUND(IF(B4=0, 0, D4/B4), 2)"}, "3,3": {"value": "=ROUND(SUM(D2:D3), 2)"}, "3,4": {"value": "=ROUND(SUM(E2:E3), 2)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["D2"].value) - 200.0) < 1e-6
+    assert abs(float(ws["E2"].value) - 226.0) < 1e-6
+    assert abs(float(ws["D3"].value) - 1200.0) < 1e-6
+    assert abs(float(ws["B4"].value) - 40.0) < 1e-6
+    assert abs(float(ws["C4"].value) - 35.0) < 1e-6  # 加权平均单价 = 1400 / 40 = 35
+    assert abs(float(ws["D4"].value) - 1400.0) < 1e-6
+    assert abs(float(ws["E4"].value) - 1582.0) < 1e-6
+
+    # 6. Word SLA 响应承诺表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_sla", "type": "table", "title": "新能源场站托管运维 SLA 响应承诺表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 52, "1": 182, "2": 76, "3": 86, "4": 92, "5": 106},
+                "cells": {
+                    "0,0": {"display": "级别"}, "0,1": {"display": "场站故障场景"}, "0,2": {"display": "电话响应"}, "0,3": {"display": "现场到场"}, "0,4": {"display": "恢复并网"}, "0,5": {"display": "考核指标"},
+                    "1,0": {"display": "P1", "style": {"bg": "#FEE2E2", "bold": True}}, "1,1": {"display": "全站失电或主变跳闸"}, "1,2": {"display": "≤ 5 分钟"}, "1,3": {"display": "≤ 30 分钟"}, "1,4": {"display": "≤ 4 小时"}, "1,5": {"display": "设备可利用率 ≥99.2%"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round60_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 新能源场站托管运维 SLA 响应承诺表" in xml_s and "≤ 5 分钟" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round60_doc").decode("utf-8")
+    assert "新能源场站托管运维 SLA 响应承诺表" in html_s and "设备可利用率 ≥99.2%" in html_s
+
+
+
 
 
 

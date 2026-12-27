@@ -19477,6 +19477,8 @@ export class DocDesigner {
       { id: "insert_training_tbl", label: "一键插入「项目培训计划与知识转移交付记录表」", kbd: "", kw: "培训 计划 知识转移 课程 课时 考核 移交 training handover", run: () => this._openTrainingPlanModal() },
       { id: "doc_watermark_cfg", label: "文档安全防泄密水印一站式配置 (原生 Word 斜向水印)", kbd: "", kw: "水印 机密 商密 草稿 防泄密 watermark confidential draft", run: () => this._openDocWatermarkModal() },
       { id: "insert_spares_tbl", label: "一键插入「设备备品备件与关键耗材清单表 (BOM)」", kbd: "", kw: "备品 备件 耗材 库存 bom 清单表 spare parts inventory", run: () => this._openSparePartsModal() },
+      { id: "audit_heading_tree", label: "文档章节标题层级断层体检与一键平滑修复 (H1→H3 跳级)", kbd: "", kw: "标题 层级 跳级 断层 大纲 体检 修复 heading hierarchy audit", run: () => this._openHeadingAuditModal() },
+      { id: "insert_sla_table", label: "一键插入「系统 SLA 服务等级协议与可用性承诺矩阵表」", kbd: "", kw: "sla 服务等级 可用性 响应时限 mttr 承诺表 运维合同", run: () => this._openSlaMatrixModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -27864,6 +27866,264 @@ export class DocDesigner {
     mask.querySelector("#dspBCancel").onclick = close;
     mask.querySelector("#dspBRun").onclick = () => {
       const res = this._insertSparePartsTable({ preset: mask.querySelector("#dspBPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 扫描全文标题块，检出空白标题、首章非 H1 与跨级跳跃 (如 H1->H3) 缺陷并给出平滑修复建议
+   */
+  _auditHeadingHierarchy() {
+    const blks = this.config?.blocks || [];
+    const issues = [];
+    let prevEffLevel = 0;
+    blks.forEach((b, idx) => {
+      if (!b || b.type !== "heading") return;
+      const txt = String(b.text || "").trim();
+      const lv = Math.max(1, Math.min(6, Math.round(Number(b.level || 1))));
+      if (!txt) {
+        issues.push({ blockId: b.id, idx, text: "(空白标题)", kind: "empty", curLevel: lv, suggestLevel: 0, desc: "空白标题块，建议清理" });
+        return;
+      }
+      if (prevEffLevel === 0 && lv > 1) {
+        issues.push({ blockId: b.id, idx, text: txt, kind: "root_not_h1", curLevel: lv, suggestLevel: 1, desc: `首章为 H${lv}，建议修正为 H1` });
+        prevEffLevel = 1;
+      } else if (prevEffLevel > 0 && lv > prevEffLevel + 1) {
+        const sug = prevEffLevel + 1;
+        issues.push({ blockId: b.id, idx, text: txt, kind: "skip_level", curLevel: lv, suggestLevel: sug, desc: `跨级跳跃 (H${prevEffLevel}→H${lv})，建议平滑为 H${sug}` });
+        prevEffLevel = sug;
+      } else {
+        prevEffLevel = lv;
+      }
+    });
+    return { issues, issueCount: issues.length };
+  }
+
+  /**
+   * 借鉴 Word 导航窗格 / 目录结构校对：一键平滑修复全文标题跨级断层并清理空白标题（单步撤销）
+   * @param {{removeEmpty?:boolean}} opts
+   */
+  _auditAndFixHeadingHierarchy(opts = {}) {
+    if (!this.config || !Array.isArray(this.config.blocks)) return { ok: false, issueCount: 0, fixedCount: 0 };
+    const removeEmpty = opts.removeEmpty !== false;
+    const { issues } = this._auditHeadingHierarchy();
+    if (!issues.length) {
+      showToast("全文标题层级规范，未检测到跨级或空白标题", "ok");
+      return { ok: true, issueCount: 0, fixedCount: 0, removedEmpty: 0 };
+    }
+    const emptyIds = new Set(removeEmpty ? issues.filter((x) => x.kind === "empty").map((x) => x.blockId) : []);
+    const fixMap = new Map(issues.filter((x) => x.kind !== "empty").map((x) => [x.blockId, x.suggestLevel]));
+
+    this._pushUndo?.(`修复文档标题层级 (${issues.length} 处)`);
+    let fixedCount = 0;
+    this.config.blocks.forEach((b) => {
+      if (b && fixMap.has(b.id)) {
+        b.level = fixMap.get(b.id);
+        fixedCount += 1;
+      }
+    });
+    let removedEmpty = 0;
+    if (emptyIds.size) {
+      const before = this.config.blocks.length;
+      this.config.blocks = this.config.blocks.filter((b) => !emptyIds.has(b?.id));
+      removedEmpty = before - this.config.blocks.length;
+    }
+
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`标题树修复完成：平滑层级 ${fixedCount} 处，清理空白标题 ${removedEmpty} 处`, "ok");
+    return { ok: true, issueCount: issues.length, fixedCount, removedEmpty };
+  }
+
+  /** 打开「文档章节标题层级断层体检与一键平滑修复」弹窗 */
+  _openHeadingAuditModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docHeadAuditModal");
+    if (old) old.remove();
+    const { issues } = this._auditHeadingHierarchy();
+    const mask = document.createElement("div");
+    mask.id = "docHeadAuditModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:540px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>标题层级断层体检 (${issues.length} 处异常)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dhaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="max-height:260px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead>
+                <tr>
+                  <th>标题文本</th>
+                  <th style="width:54px;text-align:center;">原级</th>
+                  <th style="width:54px;text-align:center;">建议</th>
+                  <th>诊断</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${issues.length
+                  ? issues.map((it) => `<tr><td style="vertical-align:middle;">${esc(it.text)}</td><td class="mono" style="text-align:center;vertical-align:middle;">H${it.curLevel}</td><td class="mono" style="text-align:center;vertical-align:middle;">${it.suggestLevel ? `H${it.suggestLevel}` : "删除"}</td><td style="vertical-align:middle;">${esc(it.desc)}</td></tr>`).join("")
+                  : `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:14px;">标题层级完全规范</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dhaRmEmpty" checked /> 同步清理纯空白标题块
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dhaCancel">关闭</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dhaFix" ${issues.length ? "" : "disabled"}>一键平滑修复</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dhaClose").onclick = close;
+    mask.querySelector("#dhaCancel").onclick = close;
+    mask.querySelector("#dhaFix").onclick = () => {
+      const res = this._auditAndFixHeadingHierarchy({ removeEmpty: mask.querySelector("#dhaRmEmpty").checked });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 运维合同与技术标书标准表：一键插入「系统 SLA 服务等级协议与可用性承诺矩阵表」
+   * @param {{preset?:"cloud_app"|"energy_om"|"sec_resp"}} opts
+   */
+  _insertSlaMatrixTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["cloud_app", "energy_om", "sec_resp"].includes(opts.preset) ? opts.preset : "cloud_app";
+
+    const presets = {
+      cloud_app: {
+        title: "核心业务平台 SLA 服务等级与可用性承诺表",
+        hdrs: ["级别", "故障典型场景", "首次响应", "恢复时限 MTTR", "年度可用率", "升级通报"],
+        colWidths: { "0": 52, "1": 182, "2": 76, "3": 92, "4": 86, "5": 106 },
+        rows: [
+          ["P1", "核心平台全站中断或关键数据丢失", "≤ 10 分钟", "≤ 30 分钟", "≥ 99.95%", "立即上报总监"],
+          ["P2", "主要业务模块不可用或严重性能劣化", "≤ 15 分钟", "≤ 2 小时", "≥ 99.90%", "30 分钟内通报"],
+          ["P3", "局部功能异常，存在临时替代方案", "≤ 1 小时", "≤ 8 小时", "≥ 99.50%", "日报汇总跟踪"],
+          ["P4", "界面显示瑕疵、常规咨询与优化建议", "≤ 4 小时", "≤ 3 工作日", "—", "纳入版本迭代"],
+        ],
+      },
+      energy_om: {
+        title: "新能源场站托管运维 SLA 响应承诺表",
+        hdrs: ["级别", "场站故障场景", "电话响应", "现场到场", "恢复并网", "考核指标"],
+        colWidths: { "0": 52, "1": 182, "2": 76, "3": 86, "4": 92, "5": 106 },
+        rows: [
+          ["P1", "全站失电、主变跳闸或储能热失控告警", "≤ 5 分钟", "≤ 30 分钟", "≤ 4 小时", "设备可利用率 ≥99.2%"],
+          ["P2", "单台箱变/汇流母线或 PCS 单元停运", "≤ 15 分钟", "≤ 2 小时", "≤ 8 小时", "损失电量闭环追责"],
+          ["P3", "单台逆变器/单簇 BMS 通信中断", "≤ 30 分钟", "≤ 4 小时", "≤ 24 小时", "消缺及时率 ≥98%"],
+          ["P4", "常规巡检缺陷与备件预防性更换", "≤ 2 小时", "计划排期", "≤ 72 小时", "纳入月度计划"],
+        ],
+      },
+      sec_resp: {
+        title: "信息安全事件应急响应 SLA 承诺表",
+        hdrs: ["级别", "安全事件特征", "监测研判", "阻断隔离", "溯源复盘", "合规报备"],
+        colWidths: { "0": 52, "1": 182, "2": 76, "3": 86, "4": 92, "5": 106 },
+        rows: [
+          ["P1", "勒索加密、核心库拖库或主机失陷", "≤ 5 分钟", "≤ 15 分钟", "≤ 24 小时", "按网安法即时报备"],
+          ["P2", "高危 0day 漏洞利用或未授权越权访问", "≤ 15 分钟", "≤ 30 分钟", "≤ 48 小时", "提交安全专项报告"],
+          ["P3", "高频暴力破解、异常扫描或弱口令告警", "≤ 30 分钟", "≤ 2 小时", "≤ 72 小时", "纳入周度审计台账"],
+          ["P4", "低危配置基线偏离或常规日志审计项", "≤ 4 小时", "计划加固", "≤ 5 工作日", "季度合规复查"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.cloud_app;
+    const pStyle = (lv) => {
+      if (lv === "P1") return { bg: "#FEE2E2", color: "#991B1B", bold: true };
+      if (lv === "P2") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      if (lv === "P3") return { bg: "#DBEAFE", color: "#1E40AF", bold: true };
+      if (lv === "P4") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const ps = c === 0 ? pStyle(val) : null;
+        const align = c === 0 || (c >= 2 && c <= 4) ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: ps ? ps.bg : baseBg, color: ps ? ps.color : "#0F172A", bold: Boolean(ps?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_sla_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_sla_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入系统 SLA 服务等级协议与可用性承诺矩阵表」弹窗 */
+  _openSlaMatrixModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docSlaModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docSlaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入 SLA 服务等级与可用性承诺表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dslaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>SLA 场景模板</span>
+            <select id="dslaPreset" class="input-sm">
+              <option value="cloud_app" selected>核心业务平台 SLA 服务等级与可用性承诺表</option>
+              <option value="energy_om">新能源场站托管运维 SLA 响应承诺表</option>
+              <option value="sec_resp">信息安全事件应急响应 SLA 承诺表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dslaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dslaRun">插入 SLA 表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dslaClose").onclick = close;
+    mask.querySelector("#dslaCancel").onclick = close;
+    mask.querySelector("#dslaRun").onclick = () => {
+      const res = this._insertSlaMatrixTable({ preset: mask.querySelector("#dslaPreset").value });
       if (res.ok) close();
     };
   }

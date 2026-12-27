@@ -15306,6 +15306,8 @@ export class SheetDesigner {
       { id: "ytd_cum_share_cols", label: "选区周期数值派生「年累 / 累计值 (YTD) + 累计进度 (%)」公式列", kbd: "", kw: "年累 累计 进度 ytd cumulative sum share target 公式", run: () => this._openYtdCumShareModal() },
       { id: "budget_variance_cols", label: "预算 vs 实际派生「偏差额 + 执行率(%) + 超支预警」三联公式列", kbd: "", kw: "预算 实际 偏差 执行率 超支 节余 差异 budget variance actual", run: () => this._openBudgetVarianceModal() },
       { id: "sheet_lock_policy", label: "工作表填报保护与「锁公式 / 仅开放选区填报」安全策略", kbd: "", kw: "保护 锁定 解锁 填报 公式保护 只读 sheet protection lock", run: () => this._openSheetLockPolicyModal() },
+      { id: "qty_price_amount_col", label: "数量 × 单价派生「金额、含税额与加权平均单价」结算列", kbd: "", kw: "数量 单价 金额 含税 税率 结算 加权平均 qty price amount tax", run: () => this._openQtyPriceAmountModal() },
+      { id: "trim_sheet_blanks", label: "工作表纯空白行 / 纯空白列与尾部冗余边界一键紧凑清理", kbd: "", kw: "空白行 空白列 瘦身 清理 紧缩 边界 空页 trim blanks bounds", run: () => this._openTrimSheetBlanksModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -24889,6 +24891,322 @@ export class SheetDesigner {
       const res = this._applySheetLockPolicy({
         policy: mask.querySelector("#slpPolicy").value,
         tintEditable: mask.querySelector("#slpTint").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 采购与电量结算单核算：基于选区「数量列 + 单价列」派生不含税金额、可选含税金额及末行加权平均单价公式
+   * @param {{taxPct?:number, appendTotal?:boolean}} opts
+   */
+  _addQtyPriceAmountColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    if (c2 - c1 < 1) {
+      showToast("请先选中相邻的「数量列 + 单价列」（至少 2 列）", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const taxPct = Math.max(0, Math.min(50, Number(opts.taxPct ?? 13)));
+    const taxMul = Number((1 + taxPct / 100).toFixed(4));
+    const appendTotal = opts.appendTotal !== false;
+    const qtyCol = c1;
+    const priceCol = c1 + 1;
+    const amtCol = c2 + 1;
+    const taxAmtCol = taxPct > 0 ? c2 + 2 : -1;
+    const qtyL = colToLetters(qtyCol);
+    const priceL = colToLetters(priceCol);
+    const amtL = colToLetters(amtCol);
+    const taxL = taxAmtCol >= 0 ? colToLetters(taxAmtCol) : "";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      const q = parseN(cells[`${r},${qtyCol}`]?.value);
+      const p = parseN(cells[`${r},${priceCol}`]?.value);
+      if (q !== null && p !== null) rowsHit.push(r);
+    }
+    if (!rowsHit.length) {
+      showToast("选区前两列未检测到成对的数量/单价有效数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const lastCol = taxAmtCol >= 0 ? taxAmtCol : amtCol;
+    this.snapshot(`派生数量×单价结算金额列 (${rowsHit.length} 行)`);
+    if (lastCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = lastCol + 1;
+
+    const hdrRow = !rowsHit.includes(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${amtCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${qtyCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${amtCol}`] = { value: taxPct > 0 ? "不含税金额" : "金额小计", style: { ...hdrStyle } };
+      if (taxAmtCol >= 0) {
+        cells[`${hdrRow},${taxAmtCol}`] = { value: `含税金额(${taxPct}%)`, style: { ...hdrStyle, bg: "#F0FDFA" } };
+      }
+    }
+
+    rowsHit.forEach((r) => {
+      const xlR = r + 1;
+      cells[`${r},${amtCol}`] = {
+        value: `=ROUND(${qtyL}${xlR}*${priceL}${xlR}, 2)`,
+        style: { format: "currency", align: "right", border: true },
+      };
+      if (taxAmtCol >= 0) {
+        cells[`${r},${taxAmtCol}`] = {
+          value: `=ROUND(${amtL}${xlR}*${taxMul}, 2)`,
+          style: { format: "currency", align: "right", border: true, bg: "#F8FAFC" },
+        };
+      }
+    });
+
+    let totalRow = -1;
+    if (appendTotal) {
+      totalRow = rowsHit[rowsHit.length - 1] + 1;
+      if (totalRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = totalRow + 1;
+      const fXl = rowsHit[0] + 1;
+      const lXl = rowsHit[rowsHit.length - 1] + 1;
+      const tXl = totalRow + 1;
+      const totStyle = { format: "currency", align: "right", bold: true, border: true, bg: "#F1F5F9", borderBottom: "double" };
+      if (qtyCol > 0 && !cells[`${totalRow},${qtyCol - 1}`]?.value) {
+        cells[`${totalRow},${qtyCol - 1}`] = { value: "结算合计 / 加权均价", style: { bold: true, align: "center", border: true, bg: "#F1F5F9", borderBottom: "double" } };
+      }
+      cells[`${totalRow},${qtyCol}`] = { value: `=ROUND(SUM(${qtyL}${fXl}:${qtyL}${lXl}), 2)`, style: { ...totStyle, format: "number2" } };
+      cells[`${totalRow},${priceCol}`] = {
+        value: `=ROUND(IF(${qtyL}${tXl}=0, 0, ${amtL}${tXl}/${qtyL}${tXl}), 2)`,
+        comment: "按数量加权平均单价 = 总金额 / 总数量",
+        style: { ...totStyle },
+      };
+      cells[`${totalRow},${amtCol}`] = { value: `=ROUND(SUM(${amtL}${fXl}:${amtL}${lXl}), 2)`, style: { ...totStyle } };
+      if (taxAmtCol >= 0) {
+        cells[`${totalRow},${taxAmtCol}`] = { value: `=ROUND(SUM(${taxL}${fXl}:${taxL}${lXl}), 2)`, style: { ...totStyle, bg: "#CCFBF1" } };
+      }
+    }
+
+    this.sel = { r1: selR1, c1: amtCol, r2: totalRow >= 0 ? totalRow : selR2, c2: lastCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成结算金额${taxPct > 0 ? `与含税(${taxPct}%)` : ""}公式列及加权均价合计`, "ok");
+    return { ok: true, amtCol, taxAmtCol, formulaCount: rowsHit.length, totalRow, taxPct };
+  }
+
+  /** 打开「数量 × 单价派生金额、含税额与加权平均单价」弹窗 */
+  _openQtyPriceAmountModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetQtyPriceModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetQtyPriceModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>数量 × 单价结算与加权均价公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sqpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>增值税税率预设</span>
+            <select id="sqpTax" class="input-sm">
+              <option value="13" selected>13% (货物/设备采购标准税率)</option>
+              <option value="9">9% (建筑/工程服务)</option>
+              <option value="6">6% (现代信息技术/咨询服务)</option>
+              <option value="3">3% (小规模征收率)</option>
+              <option value="0">不含税 (仅生成金额小计)</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="sqpTotal" checked /> 末行追加总数量、加权平均单价与总金额
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sqpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sqpRun">生成结算公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sqpClose").onclick = close;
+    mask.querySelector("#sqpCancel").onclick = close;
+    mask.querySelector("#sqpRun").onclick = () => {
+      const res = this._addQtyPriceAmountColumn({
+        taxPct: Number(mask.querySelector("#sqpTax").value),
+        appendTotal: mask.querySelector("#sqpTotal").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 表格瘦身去空页：删除数据区内纯空白行/列并紧缩尾部冗余画布边界（保护含合并格行列，单步撤销）
+   * @param {{removeBlankRows?:boolean, removeBlankCols?:boolean, shrinkBounds?:boolean}} opts
+   */
+  _trimSheetBlanksAndBounds(opts = {}) {
+    const sh = this.sheet;
+    if (!sh) return { ok: false, removedRows: 0, removedCols: 0 };
+    const removeBlankRows = opts.removeBlankRows !== false;
+    const removeBlankCols = opts.removeBlankCols !== false;
+    const shrinkBounds = opts.shrinkBounds !== false;
+    const cells = sh.cells || {};
+    const merges = Array.isArray(sh.merges) ? sh.merges : [];
+
+    const mergeRows = new Set();
+    const mergeCols = new Set();
+    merges.forEach((m) => {
+      for (let r = Number(m.r1); r <= Number(m.r2); r++) mergeRows.add(r);
+      for (let c = Number(m.c1); c <= Number(m.c2); c++) mergeCols.add(c);
+    });
+
+    let maxR = -1;
+    let maxC = -1;
+    const usedRows = new Set();
+    const usedCols = new Set();
+    Object.keys(cells).forEach((k) => {
+      const cObj = cells[k];
+      if (!cObj || cObj.value === undefined || cObj.value === null || String(cObj.value).trim() === "") return;
+      const [r, c] = k.split(",").map(Number);
+      if (r > maxR) maxR = r;
+      if (c > maxC) maxC = c;
+      usedRows.add(r);
+      usedCols.add(c);
+    });
+    if (maxR < 0 || maxC < 0) {
+      showToast("当前工作表暂无数据内容", "info");
+      return { ok: false, removedRows: 0, removedCols: 0 };
+    }
+
+    const rowMap = new Map();
+    let newR = 0;
+    let removedRows = 0;
+    for (let r = 0; r <= maxR; r++) {
+      if (removeBlankRows && !usedRows.has(r) && !mergeRows.has(r)) {
+        removedRows += 1;
+        continue;
+      }
+      rowMap.set(r, newR++);
+    }
+
+    const colMap = new Map();
+    let newC = 0;
+    let removedCols = 0;
+    for (let c = 0; c <= maxC; c++) {
+      if (removeBlankCols && !usedCols.has(c) && !mergeCols.has(c)) {
+        removedCols += 1;
+        continue;
+      }
+      colMap.set(c, newC++);
+    }
+
+    this.snapshot("工作表纯空行列与边界紧凑清理");
+    const nextCells = {};
+    Object.keys(cells).forEach((k) => {
+      const [r, c] = k.split(",").map(Number);
+      if (rowMap.has(r) && colMap.has(c)) {
+        const cObj = cells[k];
+        if (cObj && cObj.value !== undefined && cObj.value !== null && String(cObj.value).trim() !== "") {
+          nextCells[`${rowMap.get(r)},${colMap.get(c)}`] = cObj;
+        }
+      }
+    });
+    sh.cells = nextCells;
+
+    if (sh.colWidths) {
+      const nextCW = {};
+      Object.keys(sh.colWidths).forEach((ck) => {
+        const c = Number(ck);
+        if (colMap.has(c)) nextCW[String(colMap.get(c))] = sh.colWidths[ck];
+      });
+      sh.colWidths = nextCW;
+    }
+    if (sh.rowHeights) {
+      const nextRH = {};
+      Object.keys(sh.rowHeights).forEach((rk) => {
+        const r = Number(rk);
+        if (rowMap.has(r)) nextRH[String(rowMap.get(r))] = sh.rowHeights[rk];
+      });
+      sh.rowHeights = nextRH;
+    }
+    if (merges.length) {
+      sh.merges = merges.map((m) => ({
+        ...m,
+        r1: rowMap.get(Number(m.r1)) ?? m.r1,
+        r2: rowMap.get(Number(m.r2)) ?? m.r2,
+        c1: colMap.get(Number(m.c1)) ?? m.c1,
+        c2: colMap.get(Number(m.c2)) ?? m.c2,
+      }));
+    }
+    if (shrinkBounds) {
+      sh.rows = Math.max(12, newR + 5);
+      sh.cols = Math.max(6, newC + 2);
+    }
+
+    this.sel = { r1: 0, c1: 0, r2: Math.max(0, newR - 1), c2: Math.max(0, newC - 1) };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`紧凑清理完成：删空行 ${removedRows}、删空列 ${removedCols}，边界 ${sh.rows}×${sh.cols}`, "ok");
+    return { ok: true, removedRows, removedCols, newRows: sh.rows, newCols: sh.cols };
+  }
+
+  /** 打开「工作表纯空白行 / 列与尾部边界一键紧凑清理」弹窗（含二次确认条且默认聚焦取消） */
+  _openTrimSheetBlanksModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetTrimBlanksModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTrimBlanksModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>纯空白行列与尾部边界紧凑清理</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="stbRows" checked /> 删除数据区内部纯空白行 (自动保护合并格)</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="stbCols" checked /> 删除数据区内部纯空白列 (自动保护合并格)</label>
+            <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="stbShrink" checked /> 紧缩画布尾部冗余行列边界 (防导出空白页)</label>
+          </div>
+          <div id="stbConfirm" style="display:none;padding:8px 10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#991B1B;border-radius:4px;">
+            <div style="font-weight:600;margin-bottom:6px;">确认删除空白行列并紧缩工作表边界？</div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" class="btn btn-xs" id="stbCfmCancel">取消</button>
+              <button type="button" class="btn btn-xs btn-danger" id="stbCfmOk">确认清理</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot" id="stbFoot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stbRun">执行清理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    const cfm = mask.querySelector("#stbConfirm");
+    const foot = mask.querySelector("#stbFoot");
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stbClose").onclick = close;
+    mask.querySelector("#stbCancel").onclick = close;
+    mask.querySelector("#stbCfmCancel").onclick = () => { cfm.style.display = "none"; foot.style.display = "flex"; };
+    mask.querySelector("#stbRun").onclick = () => {
+      cfm.style.display = "block";
+      foot.style.display = "none";
+      mask.querySelector("#stbCfmCancel")?.focus();
+    };
+    mask.querySelector("#stbCfmOk").onclick = () => {
+      const res = this._trimSheetBlanksAndBounds({
+        removeBlankRows: mask.querySelector("#stbRows").checked,
+        removeBlankCols: mask.querySelector("#stbCols").checked,
+        shrinkBounds: mask.querySelector("#stbShrink").checked,
       });
       if (res.ok) close();
     };

@@ -5669,6 +5669,8 @@ export class ScreenDesigner {
       { id: "export_wiring_spec", label: "全大屏「交互事件与变量依赖拓扑清单」审查与导出 (MD/CSV)", kbd: "", kw: "交互 事件 变量 依赖 拓扑 信号槽 清单 导出 wiring spec csv md", run: () => this.openWiringReportModal() },
       { id: "gen_led_matrix", label: "一键生成工业组态「设备运行状态灯矩阵面板 (LED Grid)」", kbd: "", kw: "指示灯 矩阵 设备 状态灯 阵列 led grid matrix scada", run: () => this.openLedMatrixModal() },
       { id: "gen_process_stepper", label: "一键生成大屏「多阶段流程步骤条 / 工艺流进度条」", kbd: "", kw: "步骤条 流程 工艺 阶段 节点 进度 stepper wizard pipeline", run: () => this.openProcessStepperModal() },
+      { id: "fit_canvas_safe_area", label: "选中 / 整页组件群「等比适配并居中嵌入画布安全区」", kbd: "", kw: "安全区 居中 适配 留白 等比 包围盒 fit safe area center", run: () => this.openFitSafeAreaModal() },
+      { id: "gen_action_toolbar", label: "一键生成大屏「快捷操作工具栏」 (刷新/重置/返回首页)", kbd: "", kw: "工具栏 刷新 重置 首页 按钮条 toolbar actions refresh reset", run: () => this.openActionToolbarModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -14524,6 +14526,279 @@ export class ScreenDesigner {
         preset: mask.querySelector("#bstPreset").value,
         activeStep: Number(mask.querySelector("#bstActive").value),
         theme: mask.querySelector("#bstTheme").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt 视口自适应居中：将选中或整页组件群保持相对拓扑不变，等比适配并居中嵌入画布安全区（单步撤销）
+   * @param {{scope?:"selected"|"all_page", padPreset?:"pad24"|"header_footer"|"pad40", scaleMode?:"fit"|"center_only"}} opts
+   */
+  fitSelectionToSafeArea(opts = {}) {
+    const cfg = this.dashboard?.config;
+    const list = this.widgets || [];
+    if (!cfg || !list.length) {
+      showToast("当前子页暂无组件可适配", "info");
+      return { ok: false, movedCount: 0, scale: 1 };
+    }
+    const cw = Math.max(320, Number(cfg.canvas?.width) || 1920);
+    const ch = Math.max(240, Number(cfg.canvas?.height) || 1080);
+    const scope = opts.scope === "selected" ? "selected" : "all_page";
+    const scaleMode = opts.scaleMode === "center_only" ? "center_only" : "fit";
+    const padPresets = {
+      pad24: { l: 24, t: 24, r: 24, b: 24 },
+      header_footer: { l: 20, t: 76, r: 20, b: 44 },
+      pad40: { l: 40, t: 40, r: 40, b: 40 },
+    };
+    const pad = padPresets[opts.padPreset] || padPresets.pad24;
+    const availW = Math.max(100, cw - pad.l - pad.r);
+    const availH = Math.max(80, ch - pad.t - pad.b);
+
+    const selIds = new Set(this.multiSelected && this.multiSelected.size ? [...this.multiSelected] : (this.selectedId ? [this.selectedId] : []));
+    const pool = scope === "selected" ? list.filter((w) => selIds.has(w.id)) : [...list];
+    const poolIdSet = new Set(pool.map((w) => w.id));
+    // 仅对顶级组件计算外接包围盒，容器子组件坐标相对于父容器单独同比缩放
+    const topTargets = pool.filter((w) => !w.parentId || !poolIdSet.has(w.parentId));
+    if (!topTargets.length) {
+      showToast("未选中待适配的组件", "info");
+      return { ok: false, movedCount: 0, scale: 1 };
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    topTargets.forEach((w) => {
+      const x = Number(w.x || 0);
+      const y = Number(w.y || 0);
+      const ww = Math.max(16, Number(w.w || 120));
+      const hh = Math.max(16, Number(w.h || 80));
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x + ww > maxX) maxX = x + ww;
+      if (y + hh > maxY) maxY = y + hh;
+    });
+    const boxW = Math.max(1, maxX - minX);
+    const boxH = Math.max(1, maxY - minY);
+    const scale = scaleMode === "fit" ? Number(Math.min(availW / boxW, availH / boxH).toFixed(6)) : 1;
+    const offX = pad.l + (availW - boxW * scale) / 2;
+    const offY = pad.t + (availH - boxH * scale) / 2;
+
+    this.snapshot(`组件群居中适配安全区 (×${scale.toFixed(2)})`);
+    const topIdSet = new Set(topTargets.map((w) => w.id));
+    topTargets.forEach((w) => {
+      w.x = Math.round(offX + (Number(w.x || 0) - minX) * scale);
+      w.y = Math.round(offY + (Number(w.y || 0) - minY) * scale);
+      if (scale !== 1) {
+        w.w = Math.max(20, Math.round(Number(w.w || 120) * scale));
+        w.h = Math.max(16, Math.round(Number(w.h || 80) * scale));
+      }
+    });
+    if (scale !== 1) {
+      list.forEach((w) => {
+        if (w.parentId && topIdSet.has(w.parentId)) {
+          w.x = Math.round(Number(w.x || 0) * scale);
+          w.y = Math.round(Number(w.y || 0) * scale);
+          w.w = Math.max(16, Math.round(Number(w.w || 80) * scale));
+          w.h = Math.max(14, Math.round(Number(w.h || 32) * scale));
+        }
+      });
+    }
+
+    this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已将 ${topTargets.length} 个组件居中适配至画布安全区`, "ok");
+    return { ok: true, scale: Number(scale.toFixed(3)), movedCount: topTargets.length };
+  }
+
+  /** 打开「组件群等比适配并居中嵌入画布安全区」弹窗 */
+  openFitSafeAreaModal() {
+    if (!this.widgets?.length) {
+      showToast("当前子页暂无组件", "info");
+      return;
+    }
+    const old = document.getElementById("biFitSafeModal");
+    if (old) old.remove();
+    const hasSel = (this.multiSelected?.size || 0) > 0 || Boolean(this.selectedId);
+    const mask = document.createElement("div");
+    mask.id = "biFitSafeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>组件群居中适配画布安全区</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bfsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="bfsScope" class="input-sm">
+              <option value="all_page" ${!hasSel ? "selected" : ""}>当前子页全部组件</option>
+              <option value="selected" ${hasSel ? "selected" : ""}>当前选中组件群</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>安全区留白预设</span>
+            <select id="bfsPad" class="input-sm">
+              <option value="header_footer" selected>标准大屏内容区 (顶76 / 底44 / 侧20px)</option>
+              <option value="pad24">四边均等留白 (24 px)</option>
+              <option value="pad40">宽裕展示留白 (40 px)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>适配方式</span>
+            <select id="bfsMode" class="input-sm">
+              <option value="fit" selected>保持纵横比等比缩放并居中铺满</option>
+              <option value="center_only">仅保持原尺寸整体居中平移</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bfsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bfsRun">立即适配</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bfsClose").onclick = close;
+    mask.querySelector("#bfsCancel").onclick = close;
+    mask.querySelector("#bfsRun").onclick = () => {
+      const res = this.fitSelectionToSafeArea({
+        scope: mask.querySelector("#bfsScope").value,
+        padPreset: mask.querySelector("#bfsPad").value,
+        scaleMode: mask.querySelector("#bfsMode").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QToolBar 顶部操作条：一键生成编组的「快捷操作工具栏」(刷新全页 / 重置筛选 / 返回首页)
+   * @param {{theme?:"dark"|"light", dock?:"top_right"|"top_left"}} opts
+   */
+  generateActionToolbarStrip(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const cw = Math.max(640, Number(cfg.canvas?.width) || 1920);
+    const isLight = opts.theme === "light";
+    const dock = opts.dock === "top_left" ? "top_left" : "top_right";
+
+    const ts = Date.now().toString(36);
+    const gid = `grp_actbar_${ts}`;
+    const maxZ = Math.max(30, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+    const defs = [
+      { key: "ref", label: "↻ 刷新", ev: { on: "click", action: "refresh_widget", targetWidgetId: "__all__" }, bg: "#2563EB", fg: "#FFFFFF" },
+      { key: "rst", label: "↺ 重置", ev: { on: "click", action: "reset_vars" }, bg: isLight ? "#E2E8F0" : "#334155", fg: isLight ? "#0F172A" : "#E2E8F0" },
+      { key: "home", label: "⌂ 首页", ev: { on: "click", action: "switch_page", pageIndex: 0 }, bg: isLight ? "#E2E8F0" : "#334155", fg: isLight ? "#0F172A" : "#E2E8F0" },
+    ];
+    const btnW = 74;
+    const btnH = 28;
+    const gap = 6;
+    const pad = 5;
+    const totalW = defs.length * btnW + (defs.length - 1) * gap + pad * 2;
+    const totalH = btnH + pad * 2;
+    const startX = dock === "top_left" ? 20 : Math.max(20, cw - totalW - 20);
+    const startY = 14;
+
+    this.snapshot("生成大屏快捷操作工具栏");
+    const bgW = {
+      id: `w_ab_bg_${ts}`,
+      type: "shape",
+      title: "操作工具栏底条",
+      groupId: gid,
+      x: startX,
+      y: startY,
+      w: totalW,
+      h: totalH,
+      zIndex: maxZ + 1,
+      style: {
+        shape: "rect",
+        cardBg: isLight ? "rgba(248, 250, 252, 0.94)" : "rgba(15, 23, 42, 0.88)",
+        fill: isLight ? "rgba(248, 250, 252, 0.94)" : "rgba(15, 23, 42, 0.88)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        stroke: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 6,
+      },
+    };
+    const created = [bgW];
+    defs.forEach((d, idx) => {
+      created.push({
+        id: `w_ab_${d.key}_${ts}`,
+        type: "ctrl_button",
+        title: `工具栏-${d.label}`,
+        groupId: gid,
+        x: startX + pad + idx * (btnW + gap),
+        y: startY + pad,
+        w: btnW,
+        h: btnH,
+        zIndex: maxZ + 3,
+        props: { label: d.label, variant: idx === 0 ? "primary" : "secondary" },
+        events: [d.ev],
+        style: { borderRadius: 4, fontSize: 12, cardBg: d.bg, color: d.fg },
+      });
+    });
+
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    created.forEach((w) => this.multiSelected.add(w.id));
+    this.selectedId = created[1].id;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast("已生成大屏快捷操作工具栏 (刷新 / 重置 / 首页)", "ok");
+    return { ok: true, groupId: gid, widgetIds: created.map((w) => w.id) };
+  }
+
+  /** 打开「一键生成大屏快捷操作工具栏」弹窗 */
+  openActionToolbarModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biActBarModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biActBarModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成快捷操作工具栏</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="babClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>外观主题</span>
+              <select id="babTheme" class="input-sm">
+                <option value="dark" selected>深色指挥</option>
+                <option value="light">浅色商务</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>停靠位置</span>
+              <select id="babDock" class="input-sm">
+                <option value="top_right" selected>右上角</option>
+                <option value="top_left">左上角</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="babCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="babRun">生成工具栏</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#babClose").onclick = close;
+    mask.querySelector("#babCancel").onclick = close;
+    mask.querySelector("#babRun").onclick = () => {
+      const res = this.generateActionToolbarStrip({
+        theme: mask.querySelector("#babTheme").value,
+        dock: mask.querySelector("#babDock").value,
       });
       if (res.ok) close();
     };
