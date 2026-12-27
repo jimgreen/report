@@ -15236,6 +15236,8 @@ export class SheetDesigner {
       { id: "rmb_upper", label: "派生中文财务大写金额列 (=RMBUPPER)", kbd: "", kw: "大写 金额 财务 人民币 rmb", run: () => this._addRmbUpperColumn() },
       { id: "quick_filter", label: "按关键字快速筛选并隐藏非匹配行", kbd: "", kw: "筛选 过滤 关键字 隐藏行 filter", run: () => this._openQuickFilterModal() },
       { id: "unhide_all", label: "一键恢复显示全表全部隐藏行与列", kbd: "", kw: "取消隐藏 恢复 显示 隐藏 unhide", run: () => this._unhideAllRowsAndCols() },
+      { id: "pos_neg_color", label: "选区正负涨跌/偏差一键红绿配色", kbd: "", kw: "正负 涨跌 红绿 偏差 配色 颜色", run: () => this._openPosNegColorModal() },
+      { id: "quick_num_fmt", label: "选区快捷数字格式预设 (千分位/货币/百分比)", kbd: "", kw: "数字格式 千分位 货币 两位小数 百分比 format", run: () => this._openQuickNumFmtModal() },
       { id: "color_scale", label: "选区热力三色阶着色 (Heatmap)", kbd: "", kw: "热力 色阶 配色 颜色 heatmap", run: () => this._openColorScaleModal() },
       { id: "formula_audit", label: "生成全工作簿「公式审计清单」新表", kbd: "", kw: "公式 清单 审计 绑定 audit", run: () => this._buildFormulaAuditSheet() },
       { id: "growth_rate", label: "派生环比增长率列 (MoM %)", kbd: "", kw: "环比 增速 增长率 同比 percent", run: () => this._addGrowthRateColumn() },
@@ -15477,6 +15479,154 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已恢复显示 ${rCnt} 个隐藏行、${cCnt} 个隐藏列`, "ok");
     return { rowsRestored: rCnt, colsRestored: cCnt };
+  }
+
+  /**
+   * 借鉴 Excel 财务/工程偏差视觉规范：按数值正/负/零一键施加红绿涨跌或工程正负文字配色（导出 .xlsx 原生保留字体色，单步撤销）
+   * @param {"cn_finance"|"eng_pos"} scheme cn_finance: 红涨绿跌; eng_pos: 绿正红负
+   */
+  _colorPositiveNegativeSelection(scheme = "cn_finance") {
+    if (!this.sheet) return null;
+    const mode = scheme === "eng_pos" ? "eng_pos" : "cn_finance";
+    const { r1, c1, r2, c2 } = this.normSel;
+    const posCol = mode === "cn_finance" ? "#DC2626" : "#16A34A";
+    const negCol = mode === "cn_finance" ? "#16A34A" : "#DC2626";
+    const zeroCol = "#64748B";
+    const ops = [];
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        let raw = this.getCell(r, c)?.value;
+        if (raw === undefined || raw === null || raw === "") continue;
+        if (typeof raw === "string" && raw.trim().startsWith("=")) {
+          const ev = this._evalDesignStaticFormula(raw, 0, this.sheet, new Map());
+          if (ev !== null && ev !== undefined) raw = ev;
+        }
+        const num = Number(String(raw).replace(/[,¥$￥%\s]/g, ""));
+        if (!Number.isFinite(num)) continue;
+        ops.push({ r, c, color: num > 0 ? posCol : (num < 0 ? negCol : zeroCol), bold: num !== 0 });
+      }
+    }
+    if (!ops.length) {
+      showToast("当前选区无有效数值可供正负配色", "info");
+      return { ok: false, coloredCount: 0, scheme: mode };
+    }
+    this.snapshot(`选区正负配色 (${mode === "cn_finance" ? "红涨绿跌" : "绿正红负"}, ${ops.length} 格)`);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    ops.forEach(({ r, c, color, bold }) => {
+      const k = `${r},${c}`;
+      const prev = cells[k] || {};
+      cells[k] = { ...prev, style: { ...(prev.style || {}), color, bold } };
+    });
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已为 ${ops.length} 个数值单元格应用${mode === "cn_finance" ? "红涨绿跌" : "绿正红负"}配色`, "ok");
+    return { ok: true, coloredCount: ops.length, scheme: mode };
+  }
+
+  /** 打开 Excel 风格「正负涨跌一键配色」弹窗 */
+  _openPosNegColorModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetPosNegModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetPosNegModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>选区正负涨跌一键配色</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spnClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">配色方案</label>
+            <select class="ctrl-select" id="spnScheme" style="flex:1;">
+              <option value="cn_finance">红涨绿跌（正红 / 负绿 / 零灰）</option>
+              <option value="eng_pos">绿正红负（正绿 / 负红 / 零灰）</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="spnCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spnRun">立即应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spnClose").onclick = close;
+    mask.querySelector("#spnCancel").onclick = close;
+    mask.querySelector("#spnRun").onclick = () => {
+      this._colorPositiveNegativeSelection(mask.querySelector("#spnScheme").value);
+      close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 数字格式预设：一键为选区应用千分位两位小数 / 千分位整数 / 货币 / 百分比格式并右对齐（导出 .xlsx 同步生效，单步撤销）
+   * @param {"number2"|"number0"|"currency"|"percent_ratio"} fmtKey
+   */
+  _applyNumberFormatPreset(fmtKey = "number2") {
+    if (!this.sheet) return null;
+    const valid = new Set(["number2", "number0", "currency", "percent_ratio"]);
+    const fmt = valid.has(fmtKey) ? fmtKey : "number2";
+    const { r1, c1, r2, c2 } = this.normSel;
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+    this.snapshot(`应用数字格式预设 (${fmt})`);
+    let count = 0;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const k = `${r},${c}`;
+        const prev = cells[k] || { value: "" };
+        cells[k] = { ...prev, style: { ...(prev.style || {}), format: fmt, align: "right" } };
+        count++;
+      }
+    }
+    this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已为 ${count} 个单元格套用标准数字格式 (${fmt})`, "ok");
+    return { ok: true, count, format: fmt };
+  }
+
+  /** 打开 Excel 风格「快捷数字格式预设」弹窗 */
+  _openQuickNumFmtModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetQuickNumFmtModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetQuickNumFmtModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>快捷数字格式预设</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sqnfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">格式模板</label>
+            <select class="ctrl-select" id="sqnfFmt" style="flex:1;">
+              <option value="number2">千分位两位小数 (#,##0.00)</option>
+              <option value="number0">千分位整数 (#,##0)</option>
+              <option value="currency">人民币货币 (¥#,##0.00)</option>
+              <option value="percent_ratio">百分比两位小数 (0.00%)</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sqnfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sqnfRun">立即应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sqnfClose").onclick = close;
+    mask.querySelector("#sqnfCancel").onclick = close;
+    mask.querySelector("#sqnfRun").onclick = () => {
+      this._applyNumberFormatPreset(mask.querySelector("#sqnfFmt").value);
+      close();
+    };
   }
 
   /**

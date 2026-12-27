@@ -4446,3 +4446,201 @@ console.log("ROUND23_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "审签环节" in xml_s and "批准" in xml_s and "2026-12-28" in xml_s
+
+
+def test_round24_qt_zorder_prefix_sheet_posneg_numfmt_and_doc_resettbl_cover_e2e():
+    """第 24 轮全栈真运行态与真导出测试：Qt 角色重排 Z-Order 与批量改前缀、Excel 正负配色与数字格式真 .xlsx 反读、Word 清除表格式与封面分页真 .docx 反读"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [] }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 按视觉角色一键重排全页 Z-Order + 批量替换 objectName 前缀
+const scr = new screenMod.ScreenDesigner({});
+scr.renderCanvas = () => {};
+scr.renderLayers = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 24,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    pages: [{
+      name: "主屏",
+      widgets: [
+        { id: "bg", type: "decoration", objectName: "u1_bg", title: "背景", x: 0, y: 0, w: 1280, h: 720, zIndex: 99, style: {} },
+        { id: "dlg", type: "ctrl_dialog", objectName: "u1_dlg", title: "弹窗", x: 300, y: 120, w: 400, h: 260, zIndex: 2, style: {} },
+        { id: "btn", type: "ctrl_button", objectName: "u1_btn", title: "按钮", x: 20, y: 20, w: 100, h: 36, zIndex: 5, style: {} },
+        { id: "kpi", type: "kpi", objectName: "u1_mw", title: "出力", x: 20, y: 80, w: 180, h: 90, zIndex: 80, style: {} },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const zr = scr.normalizeZOrderByLayerRole();
+assert.equal(zr.total, 4);
+const zBg = scr.widgets.find((w) => w.id === "bg").zIndex;
+const zKpi = scr.widgets.find((w) => w.id === "kpi").zIndex;
+const zBtn = scr.widgets.find((w) => w.id === "btn").zIndex;
+const zDlg = scr.widgets.find((w) => w.id === "dlg").zIndex;
+assert.ok(zBg < zKpi && zKpi < zBtn && zBtn < zDlg && zDlg >= 100);
+
+const rn = scr.batchRenameObjectNamePrefix("u1_", "u2_", { onlySelected: false });
+assert.equal(rn.renamedCount, 4);
+assert.equal(scr.widgets.find((w) => w.id === "kpi").objectName, "u2_mw");
+assert.equal(scr.widgets.find((w) => w.id === "btn").objectName, "u2_btn");
+
+// 2. Excel 正负涨跌一键红绿配色 + 快捷数字格式预设
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 24,
+  config: {
+    sheets: [{
+      name: "偏差",
+      rows: 5,
+      cols: 4,
+      cells: {
+        "0,0": { value: "项目" }, "0,1": { value: "同比偏差" }, "0,2": { value: "金额" },
+        "1,0": { value: "发电" }, "1,1": { value: 12.5 },      "1,2": { value: 12345.6 },
+        "2,0": { value: "线损" }, "2,1": { value: -3.2 },      "2,2": { value: 980 },
+        "3,0": { value: "备品" }, "3,1": { value: 0 },         "3,2": { value: 500 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 1, c1: 1, r2: 3, c2: 1 };
+const pn = rpt._colorPositiveNegativeSelection("cn_finance");
+assert.equal(pn.ok, true);
+assert.equal(pn.coloredCount, 3);
+assert.equal(rpt.sheet.cells["1,1"].style.color, "#DC2626"); // 正数红
+assert.equal(rpt.sheet.cells["2,1"].style.color, "#16A34A"); // 负数绿
+assert.equal(rpt.sheet.cells["3,1"].style.color, "#64748B"); // 零值灰
+
+rpt.sel = { r1: 1, c1: 2, r2: 3, c2: 2 };
+const nf = rpt._applyNumberFormatPreset("currency");
+assert.equal(nf.ok, true);
+assert.equal(rpt.sheet.cells["1,2"].style.format, "currency");
+assert.equal(rpt.sheet.cells["1,2"].style.align, "right");
+
+// 3. Word 清除静态表格杂乱格式还原干净网格 + 文首插入正式封面页（含分页符）
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: {},
+  blocks: [{
+    id: "t1",
+    type: "table",
+    staticGrid: {
+      rows: 2,
+      cols: 2,
+      tblStyle: "zebra",
+      cells: {
+        "0,0": { display: "项", style: { bg: "#FF00FF", color: "#00FF00", fontSize: 19 } },
+        "0,1": { display: "值", style: { bg: "#FFFF00" } },
+        "1,0": { display: "负荷", style: { bg: "#123456", color: "#ABCDEF" } },
+        "1,1": { display: "200", formula: "=SUM(ABOVE)", style: { bg: "#654321" } },
+      },
+    },
+  }],
+};
+const rt = doc._resetStaticTableFormatting("t1");
+assert.equal(rt.ok, true);
+assert.equal(rt.cleanedCells, 4);
+const g = doc.config.blocks[0].staticGrid;
+assert.equal(g.tblStyle, "grid");
+assert.equal(g.cells["0,0"].style.bg, "#F8FAFC");
+assert.equal(g.cells["1,0"].style.bg, undefined);
+assert.equal(g.cells["1,1"].formula, "=SUM(ABOVE)"); // 保留公式不丢
+
+const cov = doc._insertFormalCoverPage({ title: "年度电力运行白皮书", subtitle: "2026 年度版", org: "运行中心", date: "2026年12月28日" });
+assert.equal(cov.ok, true);
+assert.equal(doc.config.blocks[1].text, "年度电力运行白皮书");
+assert.equal(doc.config.blocks[5].type, "pagebreak");
+
+console.log("ROUND24_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-24 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND24_NODE_PASS" in res.stdout
+
+    # 4. 后端真导出验证：Excel 正负字体色与 currency/number2 格式真 .xlsx 反读 + Word 封面分页真 .docx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "格式",
+            "rows": 3, "cols": 3,
+            "cells": {
+                "0,0": {"value": "项"}, "0,1": {"value": "涨跌"}, "0,2": {"value": "金额"},
+                "1,0": {"value": "A"}, "1,1": {"value": 12.5, "style": {"color": "#DC2626", "bold": True, "format": "number2"}}, "1,2": {"value": 12345.6, "style": {"format": "currency"}},
+                "2,0": {"value": "B"}, "2,1": {"value": -3.2, "style": {"color": "#16A34A", "bold": True, "format": "number2"}}, "2,2": {"value": 980, "style": {"format": "currency"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["B2"].font.color.rgb.endswith("DC2626")
+    assert ws["B3"].font.color.rgb.endswith("16A34A")
+    assert ws["B2"].number_format == "#,##0.00"
+    assert "¥#,##0.00" in ws["C2"].number_format
+
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "c1", "type": "heading", "level": 1, "text": "年度电力运行白皮书", "align": "center"},
+            {"id": "c2", "type": "paragraph", "text": "编制单位：运行中心", "align": "center"},
+            {"id": "c3", "type": "pagebreak"},
+            {"id": "p1", "type": "paragraph", "text": "正文第一章开始。"},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("cover_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "年度电力运行白皮书" in xml_s and 'w:type="page"' in xml_s

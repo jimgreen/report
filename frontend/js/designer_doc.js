@@ -3298,6 +3298,7 @@ export class DocDesigner {
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         item("tableToBullets", "≡ 转为结构化条目列表"),
+        item("resetTblFmt", "🧹 清除表格多余格式"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("┼ 对齐方式", alignSubHtml),
@@ -3354,6 +3355,7 @@ export class DocDesigner {
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         item("tableToBullets", "≡ 转为结构化条目列表"),
+        item("resetTblFmt", "🧹 清除表格多余格式"),
         sep,
         sub("⊞ 边框样式", borderSubHtml),
         sub("⤢ 自动调整", autoFitSubHtml),
@@ -3408,6 +3410,7 @@ export class DocDesigner {
         item("mergeAdjSame", "⊞ 合并当前列相邻相同格"),
         item("autoFitTblCols", "⇄ 按内容自适应列宽"),
         item("tableToBullets", "≡ 转为结构化条目列表"),
+        item("resetTblFmt", "🧹 清除表格多余格式"),
         sep,
         item("openTblModal", "⚙ 表格属性...", "", false, false, "cell"),
         item("openHyperlink", "🔗 链接..."),
@@ -4704,6 +4707,9 @@ export class DocDesigner {
     } else if (act === "tableToBullets") {
       this._convertStaticTableToBulletList(bid, { skipUndo: true });
       return;
+    } else if (act === "resetTblFmt") {
+      const res = this._resetStaticTableFormatting(bid, { skipUndo: true, skipRender: true });
+      if (!res?.ok) return;
     } else if (act === "insertFormula") {
       const fExpr = String(extra || "=SUM(ABOVE)").trim().toUpperCase();
       const k = `${sel.r1},${sel.c1}`;
@@ -19400,6 +19406,7 @@ export class DocDesigner {
       { id: "batch_highlight", label: "全文关键词批量荧光高亮 / 清除高亮", kbd: "", kw: "高亮 荧光 关键词 标注", run: () => this._openBatchHighlightModal() },
       { id: "extract_acronyms", label: "自动提取英文缩略语并在文末生成术语表", kbd: "", kw: "缩略语 术语表 索引 词汇", run: () => this._insertAcronymsGlossaryTable() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
+      { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "normalize_dates", label: "全文日期格式一键统一规整 (公文 / ISO)", kbd: "", kw: "日期 格式 统一 规范 date", run: () => this._openNormalizeDatesModal() },
       { id: "batch_tbl_style", label: "全文所有静态表格一键统一风格 (三线表/斑马纹)", kbd: "", kw: "表格 样式 三线表 斑马纹 统一", run: () => this._openBatchTableStyleModal() },
@@ -19582,6 +19589,126 @@ export class DocDesigner {
     this._renderOutline?.();
     showToast("已在文末插入标准编制/校核/审核/批准签审表", "ok");
     return { ok: true, tableId: tblId, date: today };
+  }
+
+  /**
+   * 借鉴 Word 表格清除格式：保留静态表格所有内容、公式与合并结构，一键清除杂乱底色/字色/字号与错乱边框，还原清爽标准网格（单步撤销）
+   */
+  _resetStaticTableFormatting(bid, opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法清除表格格式", "warn"); return { ok: false }; }
+    const blk = (this.config?.blocks || []).find((b) => b && b.id === bid && b.type === "table");
+    const g = blk?.staticGrid;
+    if (!g || !g.cells) return { ok: false };
+    if (!opts.skipUndo) this._pushUndo?.("清除静态表格多余格式");
+
+    g.tblStyle = "grid";
+    g.tblStyleKey = "grid";
+    g.styleOpts = { headerRow: true, bandedRows: false };
+    let cleaned = 0;
+    const rows = Number(g.rows || 0);
+    const cols = Number(g.cols || 0);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const k = `${r},${c}`;
+        const cell = g.cells[k];
+        if (!cell) continue;
+        cell.style = r === 0
+          ? { border: true, bold: true, bg: "#F8FAFC", align: "center" }
+          : { border: true, align: "left" };
+        delete cell.html;
+        cleaned++;
+      }
+    }
+    if (!opts.skipRender) {
+      this.renderStage?.();
+      showToast(`已清除表格多余格式并还原干净网格 (${cleaned} 格)`, "ok");
+    }
+    return { ok: true, cleanedCells: cleaned };
+  }
+
+  /**
+   * 借鉴 Word 插入正式封面页：在文档最前一键插入居中主标题、副标题、编制单位与日期元信息及分页符（导出 .docx 独立成页，单步撤销）
+   */
+  _insertFormalCoverPage(opts = {}) {
+    if (this.locked) { showToast("当前文档已锁定，无法插入封面页", "warn"); return { ok: false }; }
+    if (!this.config) return { ok: false };
+    const now = new Date();
+    const today = opts.date || `${now.getFullYear()}年${String(now.getMonth() + 1).padStart(2, "0")}月${String(now.getDate()).padStart(2, "0")}日`;
+    const title = String(opts.title || this.currentDoc?.name || "运行分析与技术评估报告").trim();
+    const subtitle = String(opts.subtitle || "正式交付版 · 内部审阅材料").trim();
+    const org = String(opts.org || "调度运行与技术支持中心").trim();
+
+    this._pushUndo?.("文首插入正式报告封面页");
+    const ts = Date.now().toString(36);
+    const coverBlocks = [
+      { id: `b_cov_sp1_${ts}`, type: "paragraph", text: "", align: "center" },
+      { id: `b_cov_t_${ts}`, type: "heading", level: 1, text: title, align: "center" },
+      { id: `b_cov_sub_${ts}`, type: "paragraph", text: subtitle, align: "center", fontSize: 14, color: "#475569" },
+      { id: `b_cov_org_${ts}`, type: "paragraph", text: `编制单位：${org}`, align: "center", fontSize: 12 },
+      { id: `b_cov_dt_${ts}`, type: "paragraph", text: `编制日期：${today}`, align: "center", fontSize: 12 },
+      { id: `b_cov_brk_${ts}`, type: "pagebreak" },
+    ];
+    this.config.blocks = [...coverBlocks, ...(this.config.blocks || [])];
+    this.selectedBlockId = coverBlocks[1].id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast("已在文首插入正式报告封面页（含独立分页符）", "ok");
+    return { ok: true, insertedBlocks: coverBlocks.length, title };
+  }
+
+  /** 打开 Word 风格「插入正式报告封面页」紧凑配置弹窗 */
+  _openInsertCoverModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docCoverPageModal");
+    if (old) old.remove();
+    const now = new Date();
+    const defDate = `${now.getFullYear()}年${String(now.getMonth() + 1).padStart(2, "0")}月${String(now.getDate()).padStart(2, "0")}日`;
+    const mask = document.createElement("div");
+    mask.id = "docCoverPageModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入正式报告封面页</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:64px;color:var(--text-secondary);">主标题</label>
+            <input class="ctrl-input" id="dcpTitle" value="${esc(this.currentDoc?.name || "运行分析与技术评估报告")}" style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:64px;color:var(--text-secondary);">副标题</label>
+            <input class="ctrl-input" id="dcpSub" value="正式交付版 · 内部审阅材料" style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:64px;color:var(--text-secondary);">编制单位</label>
+            <input class="ctrl-input" id="dcpOrg" value="调度运行与技术支持中心" style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:64px;color:var(--text-secondary);">编制日期</label>
+            <input class="ctrl-input" id="dcpDate" value="${defDate}" style="flex:1;" />
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dcpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dcpRun">插入封面页</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcpClose").onclick = close;
+    mask.querySelector("#dcpCancel").onclick = close;
+    mask.querySelector("#dcpRun").onclick = () => {
+      this._insertFormalCoverPage({
+        title: mask.querySelector("#dcpTitle").value,
+        subtitle: mask.querySelector("#dcpSub").value,
+        org: mask.querySelector("#dcpOrg").value,
+        date: mask.querySelector("#dcpDate").value,
+      });
+      close();
+    };
   }
 
   /**

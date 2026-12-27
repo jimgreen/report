@@ -5650,6 +5650,8 @@ export class ScreenDesigner {
       { id: "fill_canvas_w", label: "多选顶层组件等宽平分铺满画布宽度", kbd: "", kw: "铺满 平分 等宽 画布", run: () => this.stretchSelectionToCanvasWidth() },
       { id: "scale_group", label: "按比例整体缩放多选组合 (0.75× ~ 1.5×)", kbd: "", kw: "缩放 等比 组合 放大 缩小 scale", run: () => this.openScaleSelectionModal() },
       { id: "reset_colors", label: "一键清除硬编码颜色还原当前主题皮肤", kbd: "", kw: "还原 主题 皮肤 清除颜色 reset color", run: () => this.resetInlineColorsToTheme("all") },
+      { id: "normalize_z", label: "按角色一键规范全页图层 Z-Order 叠放次序", kbd: "", kw: "图层 层级 zindex 叠放 背景 弹窗", run: () => this.normalizeZOrderByLayerRole() },
+      { id: "rename_obj_prefix", label: "批量替换组件 objectName 前缀", kbd: "", kw: "对象名 前缀 批量重命名 objectName rename", run: () => this.openBatchRenameObjModal() },
       { id: "sync_style", label: "以主选组件为母版同步外观样式", kbd: "", kw: "同步 样式 外观 样式刷", run: () => this.syncStyleFromPrimary() },
       { id: "auto_tab", label: "按视觉顺序自动重排全页 Tab 焦点序", kbd: "", kw: "焦点 tab 顺序 输入框", run: () => { const n = this.autoAssignTabOrder(); showToast(n ? `已重排 ${n} 项 Tab 焦点序` : "暂无可聚焦控件", n ? "ok" : "info"); } },
       { id: "auto_objname", label: "批量按 Qt 规范分配 objectName", kbd: "", kw: "对象名 objectName 命名", run: () => { const n = this.autoAssignObjectNames(); showToast(n ? `已规范 ${n} 个对象名` : "全部已规范", n ? "ok" : "info"); } },
@@ -5842,6 +5844,129 @@ export class ScreenDesigner {
     this.renderAll?.();
     showToast(`已清除 ${touched.size} 个组件的硬编码颜色并还原主题皮肤`, "ok");
     return { clearedProps: ops.length, touchedWidgets: touched.size };
+  }
+
+  /**
+   * 借鉴 Qt 视觉层级规范：按组件角色一键重排当前页全部组件 zIndex
+   * （背景装饰 1~9 -> 顶层容器 10~29 -> 图表/KPI/数据 30~59 -> 交互控件 60~89 -> 弹窗 ctrl_dialog 100+，单步撤销）
+   */
+  normalizeZOrderByLayerRole() {
+    const list = this.widgets || [];
+    if (!list.length) return { updatedCount: 0 };
+    const roleTier = (w) => {
+      if (w.type === "ctrl_dialog") return 4;
+      if (w.type === "decoration" || w.type === "image") return 0;
+      if (CONTAINER_WIDGET_TYPES.has(w.type)) return 1;
+      if (String(w.type || "").startsWith("ctrl_") || w.type === "filter" || w.type === "page_nav") return 3;
+      return 2;
+    };
+    const bases = [1, 10, 30, 60, 100];
+    const cursors = [...bases];
+    const ordered = [...list].sort((a, b) => (roleTier(a) - roleTier(b)) || (Number(a.zIndex || 1) - Number(b.zIndex || 1)));
+    this.snapshot("按角色规范化全页图层 Z-Order");
+    let updatedCount = 0;
+    ordered.forEach((w) => {
+      const tier = roleTier(w);
+      const nextZ = cursors[tier]++;
+      if (Number(w.zIndex || 0) !== nextZ) {
+        w.zIndex = nextZ;
+        updatedCount++;
+      }
+    });
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    showToast(`已按视觉层级规范重排全页 ${list.length} 个组件叠放次序`, "ok");
+    return { updatedCount, total: list.length };
+  }
+
+  /**
+   * 借鉴 Qt Creator 重构工具：对选中组件（或当前页全部组件）一键批量替换 objectName 前缀并自动去重校验合法标识符（单步撤销）
+   */
+  batchRenameObjectNamePrefix(oldPrefix, newPrefix, opts = {}) {
+    const oldP = String(oldPrefix || "").trim();
+    const newP = String(newPrefix || "").trim().replace(/[^A-Za-z0-9_]/g, "_");
+    if (!oldP || !newP || oldP === newP) return { renamedCount: 0 };
+    const onlySelected = Boolean(opts.onlySelected) && ((this.multiSelected && this.multiSelected.size > 0) || Boolean(this.selectedId));
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? new Set(this.multiSelected)
+      : (this.selectedId ? new Set([this.selectedId]) : null);
+    const list = (this.widgets || []).filter((w) => w && (!onlySelected || selIds?.has(w.id)));
+
+    const usedNames = new Set((this.pages || []).flatMap((p) => (p.widgets || []).map((x) => x.objectName).filter(Boolean)));
+    const ops = [];
+    list.forEach((w) => {
+      const cur = String(w.objectName || "").trim();
+      if (!cur || !cur.startsWith(oldP)) return;
+      const suffix = cur.slice(oldP.length);
+      let cand = `${newP}${suffix}`;
+      if (!/^[A-Za-z_]/.test(cand)) cand = `w_${cand}`;
+      let seq = 2;
+      while (usedNames.has(cand) && cand !== cur) cand = `${newP}${suffix}_${seq++}`;
+      if (cand !== cur) {
+        usedNames.delete(cur);
+        usedNames.add(cand);
+        ops.push({ w, nextName: cand });
+      }
+    });
+    if (!ops.length) {
+      showToast(`未找到以「${oldP}」开头的 objectName`, "info");
+      return { renamedCount: 0 };
+    }
+    this.snapshot(`批量替换对象名前缀 (${oldP} → ${newP})`);
+    ops.forEach(({ w, nextName }) => { w.objectName = nextName; });
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已重命名 ${ops.length} 个组件的 objectName 前缀`, "ok");
+    return { renamedCount: ops.length };
+  }
+
+  /** 打开「批量替换 objectName 前缀」弹窗 */
+  openBatchRenameObjModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biRenameObjModal");
+    if (old) old.remove();
+    const hasSel = (this.multiSelected && this.multiSelected.size > 0) || Boolean(this.selectedId);
+    const mask = document.createElement("div");
+    mask.id = "biRenameObjModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>批量替换 objectName 前缀</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="broClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">原前缀</label>
+            <input class="ctrl-input mono" id="broOld" placeholder="如：u1_" style="flex:1;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label style="width:68px;color:var(--text-secondary);">新前缀</label>
+            <input class="ctrl-input mono" id="broNew" placeholder="如：u2_" style="flex:1;" />
+          </div>
+          <div style="padding-left:76px;">
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="broOnlySel" ${hasSel ? "checked" : "disabled"} />仅替换当前选中组件</label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="broCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="broRun">执行替换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#broClose").onclick = close;
+    mask.querySelector("#broCancel").onclick = close;
+    mask.querySelector("#broRun").onclick = () => {
+      this.batchRenameObjectNamePrefix(
+        mask.querySelector("#broOld").value,
+        mask.querySelector("#broNew").value,
+        { onlySelected: mask.querySelector("#broOnlySel").checked }
+      );
+      close();
+    };
+    setTimeout(() => mask.querySelector("#broOld")?.focus(), 10);
   }
 
   /**
