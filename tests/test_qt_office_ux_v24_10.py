@@ -8259,3 +8259,297 @@ console.log("ROUND38_NODE_PASS");
     with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
         xml_s = zf.read("word/document.xml").decode("utf-8")
     assert "表 1 · 规范占位表" in xml_s and "—" in xml_s
+
+
+def test_round39_qt_alerts_snap_sheet_compare_forecast_and_doc_loft_kpi_e2e():
+    """第 39 轮：验证 Qt 批量告警阈值下发与一键网格吸附规整、Excel 双列对比(Δ/%)与线性趋势外推预测、Word 图表目录与 KPI 看板表端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 批量同步/下发告警阈值规则 + 一键网格吸附规整
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 39,
+  config: {
+    canvas: { width: 1280, height: 720, gridSize: 10 },
+    pages: [{
+      name: "运行监视",
+      widgets: [
+        { id: "k1", type: "kpi", title: "1#机组功率", x: 13, y: 27, w: 204, h: 117, dataConfig: { valueField: "mw_1" }, alertRules: [] },
+        { id: "k2", type: "kpi", title: "2#机组功率", x: 236, y: 24, w: 198, h: 123, dataConfig: { valueField: "mw_2" }, alertRules: [] },
+        { id: "bg", type: "shape", title: "锁定底板", x: 7, y: 9, w: 1203, h: 689, locked: true },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "k1";
+scr.multiSelected = new Set(["k1", "k2"]);
+
+// 1a. 批量追加自定义阈值（字段留空自动继承各组件 valueField）
+const ar1 = scr.batchApplyAlertRules({
+  mode: "append",
+  scope: "selection",
+  rule: { field: "", op: "gt", value: 95, level: "crit", label: "满载告警" },
+});
+assert.equal(ar1.ok, true);
+assert.equal(ar1.updatedCount, 2);
+assert.equal(scr.widgets[0].alertRules[0].field, "mw_1");
+assert.equal(scr.widgets[1].alertRules[0].field, "mw_2");
+assert.equal(scr.widgets[0].alertRules[0].value, 95);
+
+// 1b. 母版同步与清空
+scr.widgets[0].alertRules.push({ field: "mw_1", op: "lt", value: 10, level: "warn", label: "低载预警" });
+const arSync = scr.batchApplyAlertRules({ mode: "from_primary", scope: "page_same_type" });
+assert.equal(arSync.ok, true);
+assert.equal(arSync.updatedCount, 1);
+assert.equal(scr.widgets[1].alertRules.length, 2);
+
+const arClr = scr.batchApplyAlertRules({ mode: "clear", scope: "selection" });
+assert.equal(arClr.ok, true);
+assert.equal(scr.widgets[0].alertRules.length, 0);
+assert.equal(scr.widgets[1].alertRules.length, 0);
+
+// 1c. 一键网格吸附规整（跳过锁定底板）
+const sg = scr.snapWidgetsToGrid({ gridSize: 10, scope: "page", includeSize: true });
+assert.equal(sg.ok, true);
+assert.equal(sg.snappedCount, 2);
+assert.equal(sg.skippedLocked, 1);
+assert.deepEqual([scr.widgets[0].x, scr.widgets[0].y, scr.widgets[0].w, scr.widgets[0].h], [10, 30, 200, 120]);
+assert.deepEqual([scr.widgets[1].x, scr.widgets[1].y, scr.widgets[1].w, scr.widgets[1].h], [240, 20, 200, 120]);
+assert.equal(scr.widgets[2].x, 7); // 锁定组件保持原坐标
+
+// 2. Excel 两列对比派生「变动额(Δ) + 变动率(%)」+ 最小二乘线性趋势外推预测
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 39,
+  config: {
+    sheets: [{
+      name: "月度对比",
+      rows: 10, cols: 8,
+      cells: {
+        "0,0": { value: "月份" }, "0,1": { value: "上期" }, "0,2": { value: "本期" },
+        "1,0": { value: "2026-01" }, "1,1": { value: 100 }, "1,2": { value: 125 },
+        "2,0": { value: "2026-02" }, "2,1": { value: 200 }, "2,2": { value: 180 },
+        "3,0": { value: "2026-03" }, "3,1": { value: 0 }, "3,2": { value: 50 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 2 };
+const pc = rpt._addPeriodCompareColumns({ baseCol: 1, currCol: 2, colorScheme: "green_up" });
+assert.equal(pc.ok, true);
+assert.equal(pc.formulaCount, 3);
+assert.equal(rpt.sheet.cells["0,3"].value, "变动额(Δ)");
+assert.equal(rpt.sheet.cells["0,4"].value, "变动率(%)");
+assert.equal(rpt.sheet.cells["1,3"].value, "=C2-B2");
+assert.equal(rpt.sheet.cells["1,4"].value, "=IFERROR((C2-B2)/ABS(B2), 0)");
+assert.equal(rpt.sheet.cells["1,3"].style.color, "#15803D"); // +25 绿
+assert.equal(rpt.sheet.cells["2,3"].style.color, "#B91C1C"); // -20 红
+
+// 线性趋势外推预测（精确线性序列 100, 120, 140, 160 -> 180, 200, 220）
+rpt.report.config.sheets.push({
+  name: "趋势预测",
+  rows: 8, cols: 4,
+  cells: {
+    "0,0": { value: "月份" }, "0,1": { value: "发电量" },
+    "1,0": { value: "2026-01" }, "1,1": { value: 100 },
+    "2,0": { value: "2026-02" }, "2,1": { value: 120 },
+    "3,0": { value: "2026-03" }, "3,1": { value: 140 },
+    "4,0": { value: "2026-04" }, "4,1": { value: 160 },
+  },
+});
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 1, c1: 0, r2: 4, c2: 1 };
+const fc = rpt._addLinearForecastRows({ periods: 3, decimals: 2 });
+assert.equal(fc.ok, true);
+assert.equal(fc.periods, 3);
+assert.equal(fc.forecastCols, 1);
+assert.equal(rpt.sheet.cells["5,0"].value, "2026-05");
+assert.equal(rpt.sheet.cells["6,0"].value, "2026-06");
+assert.equal(rpt.sheet.cells["7,0"].value, "2026-07");
+assert.equal(rpt.sheet.cells["5,1"].value, 180);
+assert.equal(rpt.sheet.cells["6,1"].value, 200);
+assert.equal(rpt.sheet.cells["7,1"].value, 220);
+assert.ok(String(rpt.sheet.cells["5,1"].comment || "").includes("R² = 1.000"));
+
+// 3. Word 一键生成「图表目录」+ 一键插入「核心指标摘要看板表」
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、发电运行概况" },
+    { id: "ch1", type: "chart", title: "日负荷曲线", chartType: "line" },
+    { id: "h2", type: "heading", level: 1, text: "二、设备检修台账" },
+    { id: "img1", type: "image", caption: "主变红外测温图" },
+    { id: "t1", type: "table", title: "缺陷消缺汇总表", staticGrid: { rows: 2, cols: 2, colWidths: { "0": 120, "1": 120 }, cells: { "0,0": { display: "编号" }, "0,1": { display: "状态" }, "1,0": { display: "D01" }, "1,1": { display: "已闭环" } } } },
+  ],
+};
+const loft = doc._insertListOfFiguresAndTables({ scope: "all", position: "top" });
+assert.equal(loft.ok, true);
+assert.equal(loft.count, 3);
+const loftTbl = doc.config.blocks.find((b) => b.id === loft.tableId);
+assert.equal(loftTbl.staticGrid.rows, 4);
+assert.equal(loftTbl.staticGrid.cells["1,0"].display, "图 1");
+assert.equal(loftTbl.staticGrid.cells["1,3"].display, "一、发电运行概况");
+assert.equal(loftTbl.staticGrid.cells["2,0"].display, "图 2");
+assert.equal(loftTbl.staticGrid.cells["3,0"].display, "表 1");
+assert.equal(loftTbl.staticGrid.cells["3,3"].display, "二、设备检修台账");
+// 防递归：再次生成时不把已有图表目录自身计入
+const loft2 = doc._insertListOfFiguresAndTables({ scope: "tables", position: "top" });
+assert.equal(loft2.ok, true);
+assert.equal(loft2.count, 1);
+
+const kpi = doc._insertKpiSummaryTable({ preset: "ops", cols: 4, theme: "teal" });
+assert.equal(kpi.ok, true);
+const kpiTbl = doc.config.blocks.find((b) => b.id === kpi.tableId);
+assert.equal(kpiTbl.staticGrid.rows, 3);
+assert.equal(kpiTbl.staticGrid.cols, 4);
+assert.equal(Array.isArray(kpiTbl.staticGrid.colWidths), false); // 必须是标准字典
+assert.equal(kpiTbl.staticGrid.cells["0,0"].display, "综合可用率");
+
+// 4. 三端命令面板均收录第 39 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("batch_alert_rules") && scrIds.includes("snap_grid"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("period_compare") && shIds.includes("linear_forecast"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("insert_fig_tbl_toc") && docIds.includes("insert_kpi_summary_tbl"));
+
+console.log("ROUND39_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-39 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND39_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：Excel 双列对比公式精确求值（含分母 0 安全归零）+ 预测行批注真 .xlsx 反读
+    r_out = render_report({
+        "sheets": [{
+            "name": "对比预测",
+            "rows": 5, "cols": 5,
+            "cells": {
+                "0,0": {"value": "月份"}, "0,1": {"value": "上期"}, "0,2": {"value": "本期"}, "0,3": {"value": "变动额(Δ)"}, "0,4": {"value": "变动率(%)"},
+                "1,0": {"value": "2026-01"}, "1,1": {"value": 100}, "1,2": {"value": 125},
+                "1,3": {"value": "=C2-B2", "style": {"format": "number2", "color": "#15803D", "bg": "#F0FDF4"}},
+                "1,4": {"value": "=IFERROR((C2-B2)/ABS(B2), 0)", "style": {"format": "percent_ratio", "color": "#15803D", "bg": "#F0FDF4"}},
+                "2,0": {"value": "2026-02"}, "2,1": {"value": 0}, "2,2": {"value": 50},
+                "2,3": {"value": "=C3-B3", "style": {"format": "number2"}},
+                "2,4": {"value": "=IFERROR((C3-B3)/ABS(B3), 0)", "style": {"format": "percent_ratio"}},
+                "3,0": {"value": "2026-03"}, "3,1": {"value": 180, "comment": "线性趋势外推 (n=4): y = 20.00x + 80.00，R² = 1.000", "style": {"bg": "#F5F3FF", "color": "#5B21B6", "italic": True}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["D2"].value) - 25.0) < 1e-6
+    assert abs(float(ws["E2"].value) - 0.25) < 1e-6
+    assert abs(float(ws["D3"].value) - 50.0) < 1e-6
+    assert abs(float(ws["E3"].value) - 0.0) < 1e-6  # 分母为 0 由 IFERROR 安全兜底为 0
+    assert ws["B4"].comment is not None and "R² = 1.000" in ws["B4"].comment.text
+
+    # 6. Word 图表目录 + KPI 摘要看板表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "h_loft", "type": "heading", "level": 2, "text": "图表目录"},
+            {
+                "id": "t_loft", "type": "table", "title": "图表目录", "autoCaption": False, "repeatHeader": True,
+                "staticGrid": {
+                    "rows": 2, "cols": 4,
+                    "colWidths": {"0": 78, "1": 68, "2": 284, "3": 190},
+                    "cells": {
+                        "0,0": {"display": "编号", "style": {"bold": True, "bg": "#EFF6FF"}},
+                        "0,1": {"display": "类型", "style": {"bold": True, "bg": "#EFF6FF"}},
+                        "0,2": {"display": "对象名称", "style": {"bold": True, "bg": "#EFF6FF"}},
+                        "0,3": {"display": "所属章节", "style": {"bold": True, "bg": "#EFF6FF"}},
+                        "1,0": {"display": "图 1", "style": {"bold": True}},
+                        "1,1": {"display": "图表"},
+                        "1,2": {"display": "日负荷曲线"},
+                        "1,3": {"display": "一、发电运行概况"},
+                    },
+                },
+            },
+            {
+                "id": "t_kpi", "type": "table", "title": "核心指标摘要", "autoCaption": False,
+                "staticGrid": {
+                    "rows": 3, "cols": 3,
+                    "colWidths": {"0": 206, "1": 206, "2": 206},
+                    "cells": {
+                        "0,0": {"display": "综合可用率", "style": {"bold": True, "bg": "#F0FDFA"}},
+                        "0,1": {"display": "累计供能", "style": {"bold": True, "bg": "#F0FDFA"}},
+                        "0,2": {"display": "平均负荷率", "style": {"bold": True, "bg": "#F0FDFA"}},
+                        "1,0": {"display": "99.82%", "style": {"bold": True, "color": "#0F766E", "fontSize": 16}},
+                        "1,1": {"display": "1,284.6 MWh", "style": {"bold": True, "color": "#0F766E", "fontSize": 16}},
+                        "1,2": {"display": "76.5%", "style": {"bold": True, "color": "#0F766E", "fontSize": 16}},
+                        "2,0": {"display": "同比 +0.18 pt"},
+                        "2,1": {"display": "环比 +6.4%"},
+                        "2,2": {"display": "高效区间"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round39_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "图表目录" in xml_s and "日负荷曲线" in xml_s and "99.82%" in xml_s
+    html_s = export_document_to_html(d_out, title="round39_doc").decode("utf-8")
+    assert "图表目录" in html_s and "综合可用率" in html_s and "99.82%" in html_s
+

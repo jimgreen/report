@@ -19464,6 +19464,8 @@ export class DocDesigner {
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
       { id: "insert_cover", label: "文首一键生成正式报告封面页 (含自动分页)", kbd: "", kw: "封面 首页 报告标题 cover page", run: () => this._openInsertCoverModal() },
       { id: "insert_ver_hist", label: "一键插入规范「文档版本修订记录表」", kbd: "", kw: "版本 修订 历史 记录表 履历 version history", run: () => this._insertVersionHistoryTable() },
+      { id: "insert_fig_tbl_toc", label: "一键生成「图表目录 (List of Figures & Tables)」", kbd: "", kw: "图表目录 图目录 表目录 插图目录 清单 list figures tables toc", run: () => this._openListOfFigTblModal() },
+      { id: "insert_kpi_summary_tbl", label: "一键插入「核心指标摘要看板表 (KPI Grid)」", kbd: "", kw: "指标 摘要 看板 卡片 kpi summary metrics grid", run: () => this._openKpiSummaryModal() },
       { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
@@ -21977,6 +21979,343 @@ export class DocDesigner {
       a.download = "document_outline.md";
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+  }
+
+  /**
+   * 借鉴 Word 引用→插入表目录/插图目录：自动扫描全文 chart/image/table 对象，
+   * 生成带规范编号、类型、标题与所属章节的「图表目录」静态表（支持防自身递归收录、重跑刷新与单步撤销）
+   * @param {object} opts { scope?: 'all'|'figures'|'tables', position?: 'after_toc'|'after_selected'|'top' }
+   */
+  _insertListOfFiguresAndTables(opts = {}) {
+    if (!this.config) return { ok: false, count: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入图表目录", "warn");
+      return { ok: false, count: 0 };
+    }
+    const scope = ["all", "figures", "tables"].includes(opts.scope) ? opts.scope : "all";
+    const position = ["after_toc", "after_selected", "top"].includes(opts.position) ? opts.position : "after_toc";
+    const blks = (this.config.blocks = this.config.blocks || []);
+
+    const items = [];
+    let curSection = "正文";
+    let figIdx = 0;
+    let tblIdx = 0;
+    blks.forEach((b) => {
+      if (!b) return;
+      if (b.type === "heading" && String(b.text || "").trim()) {
+        if (b.metaTag !== "list_of_fig_tbl_hdr") curSection = String(b.text).trim();
+        return;
+      }
+      if (b.metaTag === "list_of_fig_tbl") return;
+      const isFig = b.type === "chart" || b.type === "image";
+      const isTbl = b.type === "table";
+      if (!isFig && !isTbl) return;
+      if (isFig) {
+        figIdx++;
+        if (scope === "tables") return;
+        const name = String(b.caption || b.title || b.alt || "").trim()
+          || (b.type === "chart" ? `数据图表 ${figIdx}` : `插图 ${figIdx}`);
+        items.push({
+          code: `图 ${figIdx}`,
+          kind: b.type === "chart" ? "图表" : "图片",
+          name,
+          section: curSection,
+        });
+      } else if (isTbl) {
+        tblIdx++;
+        if (scope === "figures") return;
+        let name = String(b.caption || b.title || "").trim();
+        if (!name && b.staticGrid?.cells) {
+          const firstCell = String(b.staticGrid.cells["0,0"]?.display || b.staticGrid.cells["0,0"]?.value || "").trim();
+          name = firstCell ? `数据表（${firstCell}...）` : `统计表 ${tblIdx}`;
+        }
+        if (!name) name = b.datasetCode ? `数据表（${b.datasetCode}）` : `统计表 ${tblIdx}`;
+        items.push({
+          code: `表 ${tblIdx}`,
+          kind: "表格",
+          name,
+          section: curSection,
+        });
+      }
+    });
+
+    if (!items.length) {
+      showToast("当前文档未检测到可收录的图表或表格对象", "info");
+      return { ok: false, count: 0 };
+    }
+
+    const titleMap = { all: "图表目录", figures: "插图目录", tables: "表格目录" };
+    const secTitle = titleMap[scope];
+    const hdrs = ["编号", "类型", "对象名称", "所属章节"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = { display: h, value: h, style: { bold: true, bg: "#EFF6FF", align: "center", border: true } };
+    });
+    items.forEach((it, idx) => {
+      const r = idx + 1;
+      const zebra = idx % 2 === 1 ? "#F8FAFC" : "";
+      const rowVals = [it.code, it.kind, it.name, it.section];
+      rowVals.forEach((v, ci) => {
+        const st = { align: ci < 2 ? "center" : "left", border: true };
+        if (zebra) st.bg = zebra;
+        if (ci === 0) st.bold = true;
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_loft_h_${ts}`, type: "heading", level: 2, text: secTitle, metaTag: "list_of_fig_tbl_hdr" };
+    const tBlk = {
+      id: `b_loft_t_${ts}`,
+      type: "table",
+      title: secTitle,
+      caption: secTitle,
+      autoCaption: false,
+      repeatHeader: true,
+      metaTag: "list_of_fig_tbl",
+      columns: hdrs,
+      maxRows: items.length + 1,
+      staticGrid: {
+        rows: items.length + 1,
+        cols: 4,
+        colWidths: { "0": 78, "1": 68, "2": 284, "3": 190 },
+        cells,
+      },
+    };
+
+    let insertIdx = 0;
+    if (position === "after_selected" && this.selectedId) {
+      const selIdx = blks.findIndex((b) => b && b.id === this.selectedId);
+      insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    } else if (position === "after_toc") {
+      const tocIdx = blks.findIndex((b) => b && b.type === "toc");
+      if (tocIdx >= 0) insertIdx = tocIdx + 1;
+      else {
+        const pbIdx = blks.findIndex((b, idx) => idx < 12 && b && b.type === "pagebreak");
+        insertIdx = pbIdx >= 0 ? pbIdx + 1 : 0;
+      }
+    }
+
+    this._pushUndo?.(`插入${secTitle} (${items.length} 项)`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已生成「${secTitle}」（共收录 ${items.length} 项）`, "ok");
+    return { ok: true, count: items.length, insertIndex: insertIdx, tableId: tBlk.id };
+  }
+
+  /** 打开「一键生成图表目录」弹窗 */
+  _openListOfFigTblModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docListOfFigTblModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docListOfFigTblModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成图表目录 (List of Figures &amp; Tables)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dloftClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>收录范围</span>
+            <select id="dloftScope" class="input-sm">
+              <option value="all">合并生成「图表目录」（全部图 + 表）</option>
+              <option value="figures">仅生成「插图目录」（图表 + 图片）</option>
+              <option value="tables">仅生成「表格目录」（全部表格）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>插入位置</span>
+            <select id="dloftPos" class="input-sm">
+              <option value="after_toc">目录 / 封面之后</option>
+              <option value="after_selected">当前选中块之后</option>
+              <option value="top">文档最顶部</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dloftCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dloftRun">生成目录</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dloftClose").onclick = close;
+    mask.querySelector("#dloftCancel").onclick = close;
+    mask.querySelector("#dloftRun").onclick = () => {
+      const res = this._insertListOfFiguresAndTables({
+        scope: mask.querySelector("#dloftScope").value,
+        position: mask.querySelector("#dloftPos").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 行业月报首页「核心 KPI 指标摘要卡片表」：一键插入 3 列或 4 列高密度指标矩阵静态表（支持预设模板与动态表达式占位）
+   * @param {object} opts { preset?: 'ops'|'finance'|'project'|'blank', cols?: 3|4, theme?: 'blue'|'teal'|'slate' }
+   */
+  _insertKpiSummaryTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入核心指标看板表", "warn");
+      return { ok: false };
+    }
+    const preset = ["ops", "finance", "project", "blank"].includes(opts.preset) ? opts.preset : "ops";
+    const cols = Number(opts.cols) === 4 ? 4 : 3;
+    const theme = ["blue", "teal", "slate"].includes(opts.theme) ? opts.theme : "blue";
+
+    const palettes = {
+      blue: { labelBg: "#EFF6FF", labelColor: "#1E3A8A", valColor: "#1D4ED8", subBg: "#F8FAFC", subColor: "#475569" },
+      teal: { labelBg: "#F0FDFA", labelColor: "#115E59", valColor: "#0F766E", subBg: "#F8FAFC", subColor: "#475569" },
+      slate: { labelBg: "#F1F5F9", labelColor: "#334155", valColor: "#0F172A", subBg: "#FFFFFF", subColor: "#64748B" },
+    };
+    const pal = palettes[theme];
+
+    const presets = {
+      ops: [
+        { k: "综合可用率", v: "99.82%", s: "同比 +0.18 pt" },
+        { k: "本期累计发电 / 供能", v: "1,284.6 MWh", s: "环比 +6.4%" },
+        { k: "平均负荷率", v: "76.5%", s: "处于高效区间" },
+        { k: "越限告警次数", v: "2 次", s: "全部已闭环处置" },
+      ],
+      finance: [
+        { k: "营业收入", v: "¥4,820.5 万", s: "同比 +12.3%" },
+        { k: "综合毛利率", v: "34.6%", s: "同比 +1.4 pt" },
+        { k: "回款达成率", v: "96.2%", s: "超额完成目标" },
+        { k: "成本节约额", v: "¥318.0 万", s: "较预算降 5.8%" },
+      ],
+      project: [
+        { k: "总体进度", v: "82.0%", s: "按计划推进" },
+        { k: "关键里程碑达成", v: "14 / 16", s: "剩余 2 项受控" },
+        { k: "质量验收一次通过率", v: "98.5%", s: "达标（≥95%）" },
+        { k: "遗留高优风险", v: "0 项", s: "全部清零" },
+      ],
+      blank: [
+        { k: "核心指标 1", v: "#{kpi_1}", s: "同比 / 备注" },
+        { k: "核心指标 2", v: "#{kpi_2}", s: "同比 / 备注" },
+        { k: "核心指标 3", v: "#{kpi_3}", s: "同比 / 备注" },
+        { k: "核心指标 4", v: "#{kpi_4}", s: "同比 / 备注" },
+      ],
+    };
+    const items = presets[preset].slice(0, cols);
+    const cells = {};
+    const colWidths = {};
+    const perW = Math.floor(620 / cols);
+    items.forEach((it, ci) => {
+      colWidths[String(ci)] = perW;
+      cells[`0,${ci}`] = {
+        display: it.k,
+        value: it.k,
+        style: { bold: true, align: "center", border: true, bg: pal.labelBg, color: pal.labelColor, fontSize: 11 },
+      };
+      cells[`1,${ci}`] = {
+        display: it.v,
+        value: it.v,
+        style: { bold: true, align: "center", border: true, bg: "#FFFFFF", color: pal.valColor, fontSize: 16 },
+      };
+      cells[`2,${ci}`] = {
+        display: it.s,
+        value: it.s,
+        style: { align: "center", border: true, bg: pal.subBg, color: pal.subColor, fontSize: 10 },
+      };
+    });
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const tBlk = {
+      id: `b_kpi_tbl_${ts}`,
+      type: "table",
+      title: "核心指标摘要",
+      caption: "核心指标摘要",
+      autoCaption: false,
+      repeatHeader: false,
+      columns: items.map((x) => x.k),
+      maxRows: 3,
+      staticGrid: {
+        rows: 3,
+        cols,
+        colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入核心指标摘要看板表 (${cols} 列)`);
+    blks.splice(insertIdx, 0, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入 ${cols} 列「核心指标摘要看板表」`, "ok");
+    return { ok: true, tableId: tBlk.id, cols, preset };
+  }
+
+  /** 打开「一键插入核心指标摘要看板表」弹窗 */
+  _openKpiSummaryModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docKpiSummaryModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docKpiSummaryModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入核心指标摘要看板表 (KPI Grid)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dkpiClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>业务指标预设</span>
+            <select id="dkpiPreset" class="input-sm">
+              <option value="ops">设备与能源运行监测（可用率/发电量/负荷率/告警）</option>
+              <option value="finance">经营财务总览（营收/毛利率/回款率/降本）</option>
+              <option value="project">项目里程碑进度（总进度/里程碑/通过率/风险）</option>
+              <option value="blank">空白动态绑定模板（#{kpi_1} ~ #{kpi_4}）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>卡片列数</span>
+              <select id="dkpiCols" class="input-sm">
+                <option value="3">3 列指标卡</option>
+                <option value="4" selected>4 列指标卡</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>配色主题</span>
+              <select id="dkpiTheme" class="input-sm">
+                <option value="blue">商务深蓝</option>
+                <option value="teal">电力青绿</option>
+                <option value="slate">极简雅灰</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dkpiCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dkpiRun">插入看板表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dkpiClose").onclick = close;
+    mask.querySelector("#dkpiCancel").onclick = close;
+    mask.querySelector("#dkpiRun").onclick = () => {
+      const res = this._insertKpiSummaryTable({
+        preset: mask.querySelector("#dkpiPreset").value,
+        cols: Number(mask.querySelector("#dkpiCols").value || 4),
+        theme: mask.querySelector("#dkpiTheme").value,
+      });
+      if (res.ok) close();
     };
   }
 

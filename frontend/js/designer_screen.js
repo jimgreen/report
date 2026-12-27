@@ -5660,6 +5660,8 @@ export class ScreenDesigner {
       { id: "export_mermaid", label: "导出全大屏交互与内存变量 Mermaid 架构拓扑图", kbd: "", kw: "拓扑 架构图 流程图 mermaid 联动 变量", run: () => this.openScreenMermaidModal() },
       { id: "export_widgets_csv", label: "导出全大屏组件资产与绑定台账 (CSV)", kbd: "", kw: "台账 资产 清单 导出 csv excel inventory", run: () => this.exportWidgetsInventoryCsv() },
       { id: "wire_master_detail", label: "多选组件一键生成主从级联联动 (Master-Detail)", kbd: "", kw: "主从 级联 联动 筛选 自动连线 master detail wire", run: () => this.autoWireMasterDetail() },
+      { id: "batch_alert_rules", label: "多选 / 同类组件批量同步与下发告警阈值规则", kbd: "", kw: "告警 阈值 预警 规则 批量 同步 alert rules threshold", run: () => this.openBatchAlertRulesModal() },
+      { id: "snap_grid", label: "选区 / 本页组件一键网格吸附像素规整 (Snap to Grid)", kbd: "", kw: "网格 吸附 像素 对齐 规整 snap grid align", run: () => this.openSnapGridModal() },
       { id: "sync_data_binding", label: "以主选组件为母版同步数据绑定与刷新周期", kbd: "", kw: "同步 数据源 绑定 刷新周期 sync dataset binding", run: () => this.syncDataBindingFromPrimary() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
@@ -8344,6 +8346,361 @@ export class ScreenDesigner {
     }
     showToast(`已导出全大屏组件资产台账 CSV（共 ${built.rowCount} 个组件）`, "ok");
     return { ok: true, rowCount: built.rowCount, csv: built.csv };
+  }
+
+  /**
+   * 借鉴工业 SCADA / Qt 批量策略下发：为多选或同类组件批量同步/追加/覆盖/清空真实生效的 w.alertRules 告警阈值规则（单步撤销）
+   * @param {object} opts { mode: 'from_primary'|'append'|'replace'|'clear', scope: 'selection'|'page_same_type'|'all_same_type', rule?: { field, op, value, level, label } }
+   */
+  batchApplyAlertRules(opts = {}) {
+    if (!this.dashboard) return { ok: false, updatedCount: 0 };
+    const mode = ["from_primary", "append", "replace", "clear"].includes(opts.mode) ? opts.mode : "append";
+    const scope = ["selection", "page_same_type", "all_same_type"].includes(opts.scope) ? opts.scope : "selection";
+    const allPages = this.pages && this.pages.length ? this.pages : [{ name: "默认页", widgets: this.widgets || [] }];
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const primary = (this.widgets || []).find((w) => w.id === this.selectedId)
+      || (this.widgets || []).find((w) => selIds.includes(w.id))
+      || null;
+
+    let targets = [];
+    if (scope === "selection") {
+      targets = (this.widgets || []).filter((w) => selIds.includes(w.id));
+    } else if (scope === "page_same_type") {
+      if (!primary) {
+        showToast("请先选中 1 个参考组件以匹配本页同类组件", "info");
+        return { ok: false, updatedCount: 0 };
+      }
+      targets = (this.widgets || []).filter((w) => w.type === primary.type);
+    } else {
+      if (!primary) {
+        showToast("请先选中 1 个参考组件以匹配全屏同类组件", "info");
+        return { ok: false, updatedCount: 0 };
+      }
+      allPages.forEach((pg) => {
+        (pg.widgets || []).forEach((w) => {
+          if (w && w.type === primary.type) targets.push(w);
+        });
+      });
+    }
+
+    if (!targets.length) {
+      showToast("请先选中至少 1 个组件再批量配置告警规则", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    if (mode === "from_primary") {
+      const srcRules = Array.isArray(primary?.alertRules) ? primary.alertRules : [];
+      if (!primary || !srcRules.length) {
+        showToast("主选组件当前尚未配置告警规则，无法作为母版同步", "warn");
+        return { ok: false, updatedCount: 0 };
+      }
+      const others = targets.filter((w) => w.id !== primary.id);
+      if (!others.length) {
+        showToast("未找到除主选组件外的其他目标组件", "info");
+        return { ok: false, updatedCount: 0 };
+      }
+      this.snapshot(`同步母版告警规则 (${others.length} 个组件)`);
+      others.forEach((w) => {
+        w.alertRules = srcRules.map((r) => ({
+          field: r.field ?? (w.dataConfig?.valueField || w.dataConfig?.yField || ""),
+          op: r.op || "gt",
+          value: Number(r.value ?? r.threshold ?? 80),
+          level: r.level === "warn" ? "warn" : "crit",
+          label: String(r.label || "告警"),
+        }));
+      });
+      this.renderAll ? this.renderAll() : this.renderCanvas?.();
+      showToast(`已将主选组件的 ${srcRules.length} 条告警规则同步至 ${others.length} 个组件`, "ok");
+      return { ok: true, mode, updatedCount: others.length, ruleCount: srcRules.length };
+    }
+
+    if (mode === "clear") {
+      const withRules = targets.filter((w) => Array.isArray(w.alertRules) && w.alertRules.length > 0);
+      if (!withRules.length) {
+        showToast("目标组件当前均无告警规则需要清空", "info");
+        return { ok: false, updatedCount: 0 };
+      }
+      this.snapshot(`批量清空告警规则 (${withRules.length} 个组件)`);
+      withRules.forEach((w) => { w.alertRules = []; });
+      this.renderAll ? this.renderAll() : this.renderCanvas?.();
+      showToast(`已清空 ${withRules.length} 个组件的告警规则`, "ok");
+      return { ok: true, mode, updatedCount: withRules.length, ruleCount: 0 };
+    }
+
+    const rIn = opts.rule || {};
+    const numVal = Number(rIn.value);
+    if (!Number.isFinite(numVal)) {
+      showToast("请输入有效的数值告警阈值", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const validOps = ["gt", "gte", "lt", "lte", "eq"];
+    const op = validOps.includes(rIn.op) ? rIn.op : "gt";
+    const level = rIn.level === "warn" ? "warn" : "crit";
+    const label = String(rIn.label || (level === "warn" ? "预警" : "严重告警")).trim() || "告警";
+    const explicitField = String(rIn.field || "").trim();
+
+    this.snapshot(`批量${mode === "replace" ? "覆盖" : "追加"}告警阈值 (${targets.length} 个组件)`);
+    let updatedCount = 0;
+    targets.forEach((w) => {
+      const dc = w.dataConfig || {};
+      const field = explicitField || String(dc.valueField || dc.yField || w.yField || "").trim();
+      const newRule = { field, op, value: numVal, level, label };
+      if (mode === "replace") {
+        w.alertRules = [newRule];
+        updatedCount++;
+      } else {
+        if (!Array.isArray(w.alertRules)) w.alertRules = [];
+        const dup = w.alertRules.some((r) =>
+          String(r.field || "") === newRule.field &&
+          (r.op || "gt") === newRule.op &&
+          Number(r.value) === newRule.value &&
+          (r.level || "crit") === newRule.level
+        );
+        if (!dup) {
+          w.alertRules.push(newRule);
+          updatedCount++;
+        }
+      }
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已为 ${updatedCount} 个组件${mode === "replace" ? "覆盖" : "追加"}告警阈值规则`, "ok");
+    return { ok: true, mode, updatedCount, ruleCount: 1 };
+  }
+
+  /** 打开「多选 / 同类组件批量告警阈值下发」弹窗 */
+  openBatchAlertRulesModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biBatchAlertModal");
+    if (old) old.remove();
+    const selCnt = this.multiSelected && this.multiSelected.size ? this.multiSelected.size : (this.selectedId ? 1 : 0);
+    const primary = (this.widgets || []).find((w) => w.id === this.selectedId)
+      || (selCnt ? (this.widgets || []).find((w) => this.multiSelected?.has(w.id)) : null);
+    const primaryRulesCnt = Array.isArray(primary?.alertRules) ? primary.alertRules.length : 0;
+
+    const mask = document.createElement("div");
+    mask.id = "biBatchAlertModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:460px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>批量同步与下发告警阈值</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="balClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>操作模式</span>
+              <select id="balMode" class="input-sm">
+                <option value="append">追加新阈值规则</option>
+                <option value="replace">覆盖全部旧规则</option>
+                <option value="from_primary" ${primaryRulesCnt ? "" : "disabled"}>以主选母版同步 (${primaryRulesCnt} 条)</option>
+                <option value="clear">清空目标全部告警规则</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>作用范围</span>
+              <select id="balScope" class="input-sm">
+                <option value="selection">当前选中组件 (${selCnt})</option>
+                <option value="page_same_type">本页全部同类组件</option>
+                <option value="all_same_type">全大屏全部同类组件</option>
+              </select>
+            </label>
+          </div>
+          <div id="balRuleBox" style="display:grid;grid-template-columns:1.2fr 0.7fr 0.9fr;gap:6px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>监测字段</span>
+              <input id="balField" class="input-sm mono" placeholder="留空自动继承各组件字段" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>条件</span>
+              <select id="balOp" class="input-sm mono">
+                <option value="gt">&gt;</option>
+                <option value="gte">&gt;=</option>
+                <option value="lt">&lt;</option>
+                <option value="lte">&lt;=</option>
+                <option value="eq">=</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>阈值</span>
+              <input id="balVal" type="number" step="any" class="input-sm mono" value="80" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>级别</span>
+              <select id="balLevel" class="input-sm">
+                <option value="crit">严重 (crit)</option>
+                <option value="warn">警告 (warn)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;grid-column:span 2;">
+              <span>告警标签</span>
+              <input id="balLabel" class="input-sm" value="越限告警" />
+            </label>
+          </div>
+          <div id="balDangerWarn" style="display:none;padding:6px 8px;border-radius:4px;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;">
+            清空操作将移除所选范围内组件的全部告警规则（执行后可 Ctrl+Z 撤销）。
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="balCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="balApply">应用</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    const modeSel = mask.querySelector("#balMode");
+    const ruleBox = mask.querySelector("#balRuleBox");
+    const dangerWarn = mask.querySelector("#balDangerWarn");
+    const applyBtn = mask.querySelector("#balApply");
+    const cancelBtn = mask.querySelector("#balCancel");
+    const syncModeUi = () => {
+      const m = modeSel.value;
+      ruleBox.style.display = (m === "append" || m === "replace") ? "grid" : "none";
+      dangerWarn.style.display = m === "clear" ? "block" : "none";
+      applyBtn.textContent = m === "clear" ? "确认清空" : "应用";
+      applyBtn.className = m === "clear" ? "btn btn-xs btn-danger" : "btn btn-xs btn-primary";
+      if (m === "clear") cancelBtn.focus();
+    };
+    modeSel.onchange = syncModeUi;
+    syncModeUi();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#balClose").onclick = close;
+    cancelBtn.onclick = close;
+    applyBtn.onclick = () => {
+      const res = this.batchApplyAlertRules({
+        mode: modeSel.value,
+        scope: mask.querySelector("#balScope").value,
+        rule: {
+          field: mask.querySelector("#balField").value,
+          op: mask.querySelector("#balOp").value,
+          value: Number(mask.querySelector("#balVal").value),
+          level: mask.querySelector("#balLevel").value,
+          label: mask.querySelector("#balLabel").value,
+        },
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt Designer Snap to Grid：一键将选中或本页未锁定组件的像素坐标（及可选宽高）规整对齐至标准网格步长（单步撤销）
+   * @param {object} opts { gridSize?: number, scope?: 'selection'|'page', includeSize?: boolean }
+   */
+  snapWidgetsToGrid(opts = {}) {
+    if (!this.dashboard) return { ok: false, snappedCount: 0, skippedLocked: 0 };
+    const canvas = this.dashboard.config?.canvas || { width: 1280, height: 740, gridSize: 10 };
+    const step = Math.max(2, Math.min(64, Math.round(Number(opts.gridSize || canvas.gridSize || 10))));
+    const scope = opts.scope === "page" ? "page" : "selection";
+    const includeSize = opts.includeSize !== false;
+    const cw = Math.max(320, Number(canvas.width || 1280));
+    const ch = Math.max(240, Number(canvas.height || 740));
+
+    const selIds = this.multiSelected && this.multiSelected.size
+      ? [...this.multiSelected]
+      : (this.selectedId ? [this.selectedId] : []);
+    const candidates = scope === "page"
+      ? (this.widgets || [])
+      : (this.widgets || []).filter((w) => selIds.includes(w.id));
+    if (!candidates.length) {
+      showToast("请先选中组件或切换到「本页全部未锁定组件」", "info");
+      return { ok: false, snappedCount: 0, skippedLocked: 0 };
+    }
+
+    const snap = (v) => Math.round(Number(v || 0) / step) * step;
+    let skippedLocked = 0;
+    const plan = [];
+    candidates.forEach((w) => {
+      if (w.locked) { skippedLocked++; return; }
+      const minDim = Math.max(24, step);
+      let nw = includeSize ? Math.max(minDim, snap(w.w)) : Number(w.w || minDim);
+      let nh = includeSize ? Math.max(minDim, snap(w.h)) : Number(w.h || minDim);
+      let nx = Math.max(0, snap(w.x));
+      let ny = Math.max(0, snap(w.y));
+      if (!w.parentId) {
+        nw = Math.min(nw, cw);
+        nh = Math.min(nh, ch);
+        nx = Math.min(nx, Math.max(0, cw - nw));
+        ny = Math.min(ny, Math.max(0, ch - nh));
+      }
+      if (nx !== Number(w.x) || ny !== Number(w.y) || nw !== Number(w.w) || nh !== Number(w.h)) {
+        plan.push({ w, nx, ny, nw, nh });
+      }
+    });
+    if (!plan.length) {
+      showToast(`目标组件均已精准对齐 ${step}px 网格`, "info");
+      return { ok: true, snappedCount: 0, skippedLocked, gridSize: step };
+    }
+
+    this.snapshot(`网格吸附规整 (${step}px · ${plan.length} 个组件)`);
+    plan.forEach(({ w, nx, ny, nw, nh }) => {
+      w.x = nx;
+      w.y = ny;
+      w.w = nw;
+      w.h = nh;
+    });
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    showToast(`已按 ${step}px 网格规整 ${plan.length} 个组件${skippedLocked ? `（跳过 ${skippedLocked} 个锁定项）` : ""}`, "ok");
+    return { ok: true, snappedCount: plan.length, skippedLocked, gridSize: step };
+  }
+
+  /** 打开「一键网格吸附像素规整」弹窗 */
+  openSnapGridModal() {
+    if (!this.dashboard) return;
+    const old = document.getElementById("biSnapGridModal");
+    if (old) old.remove();
+    const defStep = Number(this.dashboard.config?.canvas?.gridSize || 10);
+    const selCnt = this.multiSelected && this.multiSelected.size ? this.multiSelected.size : (this.selectedId ? 1 : 0);
+    const mask = document.createElement("div");
+    mask.id = "biSnapGridModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>一键网格吸附规整 (Snap to Grid)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bsgClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>网格步长</span>
+            <select id="bsgStep" class="input-sm mono">
+              ${[4, 8, 10, 16, 20].map((v) => `<option value="${v}" ${v === defStep ? "selected" : ""}>${v} px</option>`).join("")}
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="bsgScope" class="input-sm">
+              <option value="selection" ${selCnt ? "selected" : ""}>当前选中组件 (${selCnt})</option>
+              <option value="page" ${!selCnt ? "selected" : ""}>本页全部未锁定组件</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>规整维度</span>
+            <select id="bsgDim" class="input-sm">
+              <option value="xywh">坐标与尺寸全部规整 (X/Y/W/H)</option>
+              <option value="xy">仅规整位置坐标 (X/Y)</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bsgCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bsgRun">立即吸附</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bsgClose").onclick = close;
+    mask.querySelector("#bsgCancel").onclick = close;
+    mask.querySelector("#bsgRun").onclick = () => {
+      const res = this.snapWidgetsToGrid({
+        gridSize: Number(mask.querySelector("#bsgStep").value || 10),
+        scope: mask.querySelector("#bsgScope").value,
+        includeSize: mask.querySelector("#bsgDim").value !== "xy",
+      });
+      if (res.ok) close();
+    };
   }
 
   /**

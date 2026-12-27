@@ -15264,6 +15264,8 @@ export class SheetDesigner {
       { id: "split_fixed_width", label: "选区按固定字符宽度分列 (如 8,2,3 拆编码保前导零)", kbd: "", kw: "分列 固定宽度 切片 编码 fixed width split", run: () => this._openFixedWidthSplitModal() },
       { id: "base_index_col", label: "选区数值列派生「定基指数 (基期=100)」动态公式列", kbd: "", kw: "定基 指数 基期 100 趋势 base index", run: () => this._addBaseIndexColumn() },
       { id: "achieve_rate_col", label: "选区「计划+实际」两列派生「达成率 (%)」预警公式列", kbd: "", kw: "达成率 完成率 计划 实际 考核 achievement rate", run: () => this._addAchievementRateColumn() },
+      { id: "period_compare", label: "两列对比一键派生「变动额 (Δ) + 变动率 (%)」双列公式", kbd: "", kw: "同比 环比 变动额 变动率 增减 双列 对比 period compare delta yoy mom", run: () => this._openPeriodCompareModal() },
+      { id: "linear_forecast", label: "选区历史序列最小二乘线性趋势外推预测 (FORECAST)", kbd: "", kw: "预测 趋势 外推 回归 线性 未来 forecast linear trend", run: () => this._openLinearForecastModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -18156,6 +18158,371 @@ export class SheetDesigner {
     this.syncSelectionUI?.();
     showToast(`已生成「达成率」动态公式列（共 ${rowsHit.length} 行，达标绿/滞后红预警）`, "ok");
     return { ok: true, dstCol, formulaCount: rowsHit.length };
+  }
+
+  /**
+   * 借鉴 Excel 财务/经营/调度对比分析：以选区两列（基期列 + 本期列）一键在右侧派生「变动额(Δ)」与「变动率(%)」双列动态公式
+   * （=本期-基期 与 =IFERROR((本期-基期)/ABS(基期), 0)，原生支持红绿涨跌着色与单步撤销）
+   * @param {object} opts { baseCol?, currCol?, colorScheme?: 'green_up'|'red_up'|'none', deltaHeader?, rateHeader? }
+   */
+  _addPeriodCompareColumns(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法派生对比分析列", "warn");
+      return { ok: false, formulaCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const baseCol = Number.isInteger(opts.baseCol) ? opts.baseCol : c1;
+    const currCol = Number.isInteger(opts.currCol) ? opts.currCol : (c2 >= c1 + 1 ? c2 : c1 + 1);
+    if (baseCol === currCol || r2 < r1) {
+      showToast("请先框选至少 2 列（如上期列与本期列）再生成双列对比公式", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+    const dstDeltaCol = Math.max(c2, baseCol, currCol) + 1;
+    const dstRateCol = dstDeltaCol + 1;
+    const baseL = colToLetters(baseCol);
+    const currL = colToLetters(currCol);
+    const colorScheme = ["green_up", "red_up", "none"].includes(opts.colorScheme) ? opts.colorScheme : "green_up";
+    const deltaHeader = String(opts.deltaHeader || "变动额(Δ)").trim() || "变动额(Δ)";
+    const rateHeader = String(opts.rateHeader || "变动率(%)").trim() || "变动率(%)";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const bn = parseN(cells[`${r},${baseCol}`]?.value);
+      const cn = parseN(cells[`${r},${currCol}`]?.value);
+      if (bn !== null && cn !== null) rowsHit.push({ r, bn, cn });
+    }
+    if (!rowsHit.length) {
+      showToast("所选两列未检测到有效的配对数值行", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    this.snapshot(`派生双列对比分析 (${rowsHit.length} 行)`);
+    if (dstRateCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstRateCol + 1;
+
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstDeltaCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      const baseHdrStyle = { ...(cells[`${hdrRow},${baseCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+      cells[`${hdrRow},${dstDeltaCol}`] = { value: deltaHeader, style: { ...baseHdrStyle } };
+      cells[`${hdrRow},${dstRateCol}`] = { value: rateHeader, style: { ...baseHdrStyle } };
+    }
+
+    const pickColor = (diff) => {
+      if (colorScheme === "none" || !Number.isFinite(diff) || diff === 0) return {};
+      const isUp = diff > 0;
+      const green = { color: "#15803D", bg: "#F0FDF4" };
+      const red = { color: "#B91C1C", bg: "#FEF2F2" };
+      return colorScheme === "red_up" ? (isUp ? red : green) : (isUp ? green : red);
+    };
+
+    rowsHit.forEach(({ r, bn, cn }) => {
+      const diff = (Number.isFinite(bn) && Number.isFinite(cn)) ? (cn - bn) : NaN;
+      const clr = pickColor(diff);
+      cells[`${r},${dstDeltaCol}`] = {
+        value: `=${currL}${r + 1}-${baseL}${r + 1}`,
+        style: { format: "number2", align: "right", border: true, ...clr },
+      };
+      cells[`${r},${dstRateCol}`] = {
+        value: `=IFERROR((${currL}${r + 1}-${baseL}${r + 1})/ABS(${baseL}${r + 1}), 0)`,
+        style: { format: "percent_ratio", align: "right", border: true, ...clr },
+      };
+    });
+
+    this.sel = { r1, c1: dstDeltaCol, r2, c2: dstRateCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已派生「${deltaHeader}」与「${rateHeader}」双列动态公式（共 ${rowsHit.length} 行）`, "ok");
+    return { ok: true, dstDeltaCol, dstRateCol, formulaCount: rowsHit.length };
+  }
+
+  /** 打开「两列对比派生变动额与变动率」弹窗 */
+  _openPeriodCompareModal() {
+    if (!this.sheet) return;
+    const { r1, c1, c2 } = this.normSel;
+    const maxCol = Math.max(c2, (this.sheet.cols || 10) - 1);
+    const cells = this.sheet.cells || {};
+    const colOpts = [];
+    for (let c = 0; c <= Math.min(maxCol, 30); c++) {
+      const hdr = String(cells[`${r1},${c}`]?.value || cells[`0,${c}`]?.value || "").trim();
+      colOpts.push({ c, label: `${colToLetters(c)} 列${hdr ? ` · ${hdr.slice(0, 12)}` : ""}` });
+    }
+    const defBase = c1;
+    const defCurr = c2 > c1 ? c2 : Math.min(c1 + 1, maxCol);
+    const old = document.getElementById("sheetPeriodCompareModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetPeriodCompareModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:430px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>双列对比派生「变动额 + 变动率」</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>基期 / 上期列</span>
+              <select id="spcBase" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defBase ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>本期 / 实际列</span>
+              <select id="spcCurr" class="input-sm">
+                ${colOpts.map((o) => `<option value="${o.c}" ${o.c === defCurr ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>涨跌配色方案</span>
+            <select id="spcScheme" class="input-sm">
+              <option value="green_up">正增长绿色 / 负增长红色</option>
+              <option value="red_up">正增长红色 / 负增长绿色（财经惯例）</option>
+              <option value="none">不着涨跌底色</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>变动额列标题</span>
+              <input id="spcDeltaHdr" class="input-sm" value="变动额(Δ)" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>变动率列标题</span>
+              <input id="spcRateHdr" class="input-sm" value="变动率(%)" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="spcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spcRun">生成双列公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spcClose").onclick = close;
+    mask.querySelector("#spcCancel").onclick = close;
+    mask.querySelector("#spcRun").onclick = () => {
+      const res = this._addPeriodCompareColumns({
+        baseCol: Number(mask.querySelector("#spcBase").value),
+        currCol: Number(mask.querySelector("#spcCurr").value),
+        colorScheme: mask.querySelector("#spcScheme").value,
+        deltaHeader: mask.querySelector("#spcDeltaHdr").value,
+        rateHeader: mask.querySelector("#spcRateHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 预测工作表 (FORECAST.LINEAR)：对选区单列或多列历史数值序列执行最小二乘线性回归，
+   * 在选区底部外推未来 K 期趋势值，自动顺延日期/期次标签并以淡紫斜体与批注标注回归方程及拟合优度 R²
+   * @param {object} opts { periods?: number, decimals?: number }
+   */
+  _addLinearForecastRows(opts = {}) {
+    if (!this.sheet) return { ok: false, periods: 0, forecastCols: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法执行趋势预测外推", "warn");
+      return { ok: false, periods: 0, forecastCols: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const periods = Math.max(1, Math.min(24, Math.round(Number(opts.periods || 3))));
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const colSeries = [];
+    for (let c = c1; c <= c2; c++) {
+      const pts = [];
+      for (let r = r1; r <= r2; r++) {
+        const n = parseN(cells[`${r},${c}`]?.value);
+        if (n !== null) pts.push({ x: pts.length + 1, y: n, r });
+      }
+      if (pts.length >= 2) colSeries.push({ c, pts });
+    }
+    if (!colSeries.length) {
+      showToast("请先框选至少包含 2 个历史数值点的列区域再执行线性趋势外推", "info");
+      return { ok: false, periods: 0, forecastCols: 0 };
+    }
+
+    // 检查选区首列是否为非数值标签列（或首列左边紧邻一列存在文本标签）
+    const labelCol = (!colSeries.some((s) => s.c === c1))
+      ? c1
+      : (c1 > 0 && cells[`${r2},${c1 - 1}`]?.value ? c1 - 1 : -1);
+
+    const nextLabel = (stepIdx) => {
+      if (labelCol < 0) return "";
+      const lastRaw = String(cells[`${r2},${labelCol}`]?.value || "").trim();
+      const prevRaw = r2 > r1 ? String(cells[`${r2 - 1},${labelCol}`]?.value || "").trim() : "";
+      // YYYY-MM-DD 按相邻天数顺延
+      const mDate = lastRaw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+      if (mDate) {
+        const dtLast = new Date(Number(mDate[1]), Number(mDate[2]) - 1, Number(mDate[3]));
+        let dayStep = 1;
+        const mPrev = prevRaw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+        if (mPrev) {
+          const dtPrev = new Date(Number(mPrev[1]), Number(mPrev[2]) - 1, Number(mPrev[3]));
+          const diff = Math.round((dtLast - dtPrev) / 86400000);
+          if (diff > 0 && diff <= 366) dayStep = diff;
+        }
+        const dtNext = new Date(dtLast.getTime() + dayStep * stepIdx * 86400000);
+        const p2 = (n) => String(n).padStart(2, "0");
+        return `${dtNext.getFullYear()}-${p2(dtNext.getMonth() + 1)}-${p2(dtNext.getDate())}`;
+      }
+      // YYYY-MM 按月顺延
+      const mYm = lastRaw.match(/^(\d{4})[-/](\d{1,2})$/);
+      if (mYm) {
+        const totalM = Number(mYm[1]) * 12 + (Number(mYm[2]) - 1) + stepIdx;
+        const y = Math.floor(totalM / 12);
+        const m = (totalM % 12) + 1;
+        return `${y}-${String(m).padStart(2, "0")}`;
+      }
+      // 含尾数字的文本（如 第6期 / 2025年 / M6）
+      const mTail = lastRaw.match(/^(.*?)(\d+)([^\d]*)$/);
+      if (mTail) {
+        const baseN = Number(mTail[2]);
+        const nextN = baseN + stepIdx;
+        const padW = mTail[2].length > 1 && mTail[2].startsWith("0") ? mTail[2].length : 0;
+        const numStr = padW ? String(nextN).padStart(padW, "0") : String(nextN);
+        return `${mTail[1]}${numStr}${mTail[3]}`;
+      }
+      return `预测+${stepIdx}`;
+    };
+
+    this.snapshot(`线性趋势外推预测 (+${periods} 期 · ${colSeries.length} 列)`);
+    const needRows = r2 + periods + 1;
+    if (needRows > (this.sheet.rows || 30)) this.sheet.rows = needRows;
+
+    const fmtKey = decimals === 0 ? "number0" : "number2";
+    const factor = Math.pow(10, decimals);
+    const stats = [];
+
+    if (labelCol >= 0) {
+      for (let k = 1; k <= periods; k++) {
+        cells[`${r2 + k},${labelCol}`] = {
+          value: nextLabel(k),
+          style: { bg: "#F5F3FF", color: "#5B21B6", italic: true, border: true, align: "center" },
+        };
+      }
+    }
+
+    colSeries.forEach(({ c, pts }) => {
+      const n = pts.length;
+      const sumX = pts.reduce((a, p) => a + p.x, 0);
+      const sumY = pts.reduce((a, p) => a + p.y, 0);
+      const meanX = sumX / n;
+      const meanY = sumY / n;
+      let sxx = 0, sxy = 0, syy = 0;
+      pts.forEach((p) => {
+        const dx = p.x - meanX;
+        const dy = p.y - meanY;
+        sxx += dx * dx;
+        sxy += dx * dy;
+        syy += dy * dy;
+      });
+      const slope = sxx > 0 ? sxy / sxx : 0;
+      const intercept = meanY - slope * meanX;
+      let ssRes = 0;
+      pts.forEach((p) => {
+        const pred = slope * p.x + intercept;
+        ssRes += (p.y - pred) * (p.y - pred);
+      });
+      const r2Val = syy > 0 ? Math.max(0, Math.min(1, 1 - ssRes / syy)) : 1;
+      stats.push({ col: c, n, slope, intercept, r2: r2Val });
+
+      for (let k = 1; k <= periods; k++) {
+        const xFut = n + k;
+        const yHat = Math.round((slope * xFut + intercept) * factor) / factor;
+        const cellObj = {
+          value: yHat,
+          style: { bg: "#F5F3FF", color: "#5B21B6", italic: true, border: true, align: "right", format: fmtKey },
+        };
+        if (k === 1) {
+          const sign = intercept >= 0 ? "+" : "-";
+          cellObj.comment = `线性趋势外推 (n=${n}): y = ${slope.toFixed(2)}x ${sign} ${Math.abs(intercept).toFixed(2)}，R² = ${r2Val.toFixed(3)}`;
+        }
+        cells[`${r2 + k},${c}`] = cellObj;
+      }
+    });
+
+    this.sel = { r1: r2 + 1, c1: labelCol >= 0 ? Math.min(labelCol, c1) : c1, r2: r2 + periods, c2 };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已完成 ${colSeries.length} 列线性趋势外推预测（追加 ${periods} 期，已附回归批注）`, "ok");
+    return { ok: true, periods, forecastCols: colSeries.length, stats };
+  }
+
+  /** 打开「最小二乘线性趋势外推预测」弹窗 */
+  _openLinearForecastModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetLinearForecastModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetLinearForecastModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:390px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>线性趋势外推预测 (FORECAST.LINEAR)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="slfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>外推预测期数</span>
+            <select id="slfPeriods" class="input-sm mono">
+              <option value="1">未来 1 期</option>
+              <option value="3" selected>未来 3 期</option>
+              <option value="6">未来 6 期</option>
+              <option value="12">未来 12 期</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>预测值保留小数位</span>
+            <select id="slfDec" class="input-sm mono">
+              <option value="0">整数 (0 位)</option>
+              <option value="1">1 位小数</option>
+              <option value="2" selected>2 位小数</option>
+              <option value="3">3 位小数</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="slfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="slfRun">生成预测行</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#slfClose").onclick = close;
+    mask.querySelector("#slfCancel").onclick = close;
+    mask.querySelector("#slfRun").onclick = () => {
+      const res = this._addLinearForecastRows({
+        periods: Number(mask.querySelector("#slfPeriods").value || 3),
+        decimals: Number(mask.querySelector("#slfDec").value ?? 2),
+      });
+      if (res.ok) close();
+    };
   }
 
   /**
