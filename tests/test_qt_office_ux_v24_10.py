@@ -15470,6 +15470,219 @@ console.log("ROUND68_NODE_PASS");
     assert "新能源场站 7×24 值班交接班记录表" in html_s and "关注次日预测曲线" in html_s
 
 
+def test_round69_qt_tree_lcd_sheet_tou_araging_and_doc_wordfreq_escalation_e2e():
+    """第 69 轮：Qt QTreeView资产树/QLCD数码管阵、Excel 分时电费TOU/应收账龄坏账、Word词频TopN/升级响应矩阵 E2E + 真导出校验"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt QTreeView 资产设备拓扑树 + QLCDNumber 七段数码管仪表阵
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 69,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    variables: [],
+    interactions: [],
+    pages: [{
+      name: "资产总览",
+      widgets: [{ id: "kpi_out", type: "kpi", title: "站内出力", x: 320, y: 88, w: 220, h: 100 }],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+
+const tr = scr.generateAssetTreePanel({ preset: "energy_assets", bindRefresh: true });
+assert.equal(tr.ok, true);
+assert.equal(tr.varName, "selected_asset_node");
+assert.equal(tr.interactionIds.length, 2); // onNodeClick -> set_var + refresh_widget
+const trW = scr.widgets.find((w) => w.id === tr.widgetId);
+assert.equal(trW.type, "ctrl_tree");
+assert.ok(Array.isArray(trW.style.nodes) && trW.style.nodes[0].children.length === 3);
+assert.ok(scr.dashboard.config.interactions.some((x) => x.sourceId === tr.widgetId && x.signal === "onNodeClick" && x.slot === "refresh_widget" && x.params.targets.includes("kpi_out")));
+
+const lcd = scr.generateLcdMeterStrip({ preset: "grid_elec", theme: "dark" });
+assert.equal(lcd.ok, true);
+assert.equal(lcd.meterCount, 4);
+assert.equal(lcd.widgetIds.length, 5); // 1 group_box + 4 ctrl_lcd
+assert.equal(scr.widgets.filter((w) => w.type === "ctrl_lcd" && w.parentId === lcd.containerId).length, 4);
+
+// 2. Excel 峰谷平分时电费 TOU 结算表 + 应收账款账龄与坏账准备表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = { id: 69, config: { sheets: [{ name: "Sheet1", rows: 8, cols: 6, cells: {} }] } };
+rpt.activeSheetIdx = 0;
+
+const tou = rpt._buildTouTariffSheet({ preset: "industrial_tou" });
+assert.equal(tou.ok, true);
+assert.equal(rpt.sheet.cells["1,3"].value, "=ROUND(B2*C2,2)");
+assert.equal(rpt.sheet.cells["5,2"].value, "=IF(B6=0,0,ROUND(D6/B6,4))");
+assert.equal(rpt.sheet.cells["7,1"].value, "=ROUND(C2-C5,4)");
+
+const ar = rpt._buildArAgingSheet({ preset: "b2b_project" });
+assert.equal(ar.ok, true);
+assert.equal(ar.customerCount, 4);
+assert.equal(rpt.sheet.cells["2,6"].value, "=ROUND(SUMPRODUCT($B$2:$E$2,B3:E3),2)");
+assert.equal(rpt.sheet.cells["2,7"].value, "=ROUND(F3-G3,2)");
+
+// 3. Word 全文高频词 Top-N 词频统计表 + 重大故障升级响应矩阵表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.pushUndo = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "SCADA 逆变器 并网 监控方案" },
+    { id: "p1", type: "paragraph", text: "本方案围绕 SCADA 与逆变器并网运行，保障 SCADA 遥测和逆变器储能协同。" },
+    { id: "p2", type: "paragraph", text: "基于 SCADA 实时采集与逆变器告警诊断，全面提升场站运行效能。" },
+  ],
+};
+const wf = doc._insertDocWordFreqTable({ topN: 10, minLen: 2 });
+assert.equal(wf.ok, true);
+assert.ok(wf.terms.length >= 3);
+assert.equal(wf.terms[0].term, "SCADA");
+assert.equal(wf.terms[0].count, 4);
+const wfTbl = doc.config.blocks.find((b) => b.id === wf.tableId);
+assert.ok(wfTbl && wfTbl.staticGrid && !Array.isArray(wfTbl.staticGrid.colWidths));
+
+const esc = doc._insertEscalationMatrixTable({ preset: "energy_emergency" });
+assert.equal(esc.ok, true);
+assert.equal(esc.rowCount, 4);
+const escTbl = doc.config.blocks.find((b) => b.id === esc.tableId);
+assert.ok(escTbl && escTbl.staticGrid.cells["4,0"].style.bg === "#FEE2E2");
+
+// 4. 三端命令面板均收录第 69 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("gen_asset_tree_panel") && scrIds.includes("gen_lcd_meter_strip"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("build_tou_tariff_sheet") && shIds.includes("build_ar_aging_sheet"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("doc_word_freq_tbl") && docIds.includes("insert_escalation_tbl"));
+
+console.log("ROUND69_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-69 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND69_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：TOU 分时电费结算 + AR Aging SUMPRODUCT 坏账准备精确求值反读 .xlsx
+    r_out = render_report({
+        "sheets": [
+            {
+                "name": "分时电费TOU",
+                "rows": 8, "cols": 6,
+                "cells": {
+                    "1,1": {"value": 1000}, "1,2": {"value": 1.40}, "1,3": {"value": "=ROUND(B2*C2,2)"},
+                    "2,1": {"value": 2000}, "2,2": {"value": 1.00}, "2,3": {"value": "=ROUND(B3*C3,2)"},
+                    "3,1": {"value": 3000}, "3,2": {"value": 0.60}, "3,3": {"value": "=ROUND(B4*C4,2)"},
+                    "4,1": {"value": 4000}, "4,2": {"value": 0.30}, "4,3": {"value": "=ROUND(B5*C5,2)"},
+                    "5,1": {"value": "=SUM(B2:B5)"},
+                    "5,2": {"value": "=IF(B6=0,0,ROUND(D6/B6,4))"},
+                    "5,3": {"value": "=SUM(D2:D5)"},
+                    "7,1": {"value": "=ROUND(C2-C5,4)"},
+                },
+            },
+            {
+                "name": "应收账龄",
+                "rows": 5, "cols": 8,
+                "cells": {
+                    "1,1": {"value": 0.01}, "1,2": {"value": 0.05}, "1,3": {"value": 0.20}, "1,4": {"value": 0.50},
+                    "2,0": {"value": "客户A"}, "2,1": {"value": 100000}, "2,2": {"value": 20000}, "2,3": {"value": 10000}, "2,4": {"value": 10000},
+                    "2,5": {"value": "=SUM(B3:E3)"},
+                    "2,6": {"value": "=ROUND(SUMPRODUCT($B$2:$E$2,B3:E3),2)"},
+                    "2,7": {"value": "=ROUND(F3-G3,2)"},
+                },
+            },
+        ],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws_tou = wb["分时电费TOU"]
+    assert abs(float(ws_tou["B6"].value) - 10000.0) < 1e-6
+    assert abs(float(ws_tou["D6"].value) - 6400.0) < 1e-6   # 1400+2000+1800+1200=6400
+    assert abs(float(ws_tou["C6"].value) - 0.64) < 1e-6     # 6400/10000=0.64
+    assert abs(float(ws_tou["B8"].value) - 1.10) < 1e-6     # 1.40-0.30=1.10
+    ws_ar = wb["应收账龄"]
+    assert abs(float(ws_ar["F3"].value) - 140000.0) < 1e-6
+    assert abs(float(ws_ar["G3"].value) - 9000.0) < 1e-6    # 1000+1000+2000+5000=9000
+    assert abs(float(ws_ar["H3"].value) - 131000.0) < 1e-6
+
+    # 6. Word 新能源场站应急升级路径表双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_esc", "type": "table", "title": "新能源场站重大异常升级与应急响应路径表", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 5, "colWidths": {"0": 82, "1": 195, "2": 82, "3": 115, "4": 116},
+                "cells": {
+                    "0,0": {"display": "升级等级"}, "0,1": {"display": "触发工况"}, "0,2": {"display": "响应时限"}, "0,3": {"display": "指挥与执行角色"}, "0,4": {"display": "汇报对象"},
+                    "1,0": {"display": "L4 集团响应", "style": {"bg": "#FEE2E2", "bold": True}}, "1,1": {"display": "人身安全或重大涉网事故"}, "1,2": {"display": "立即上报"}, "1,3": {"display": "集团应急指挥部"}, "1,4": {"display": "能源监管机构"},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round69_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "新能源场站重大异常升级与应急响应路径表" in xml_s and "L4 集团响应" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="round69_doc").decode("utf-8")
+    assert "新能源场站重大异常升级与应急响应路径表" in html_s and "集团应急指挥部" in html_s
+
+
+
 
 
 

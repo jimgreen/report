@@ -5687,6 +5687,8 @@ export class ScreenDesigner {
       { id: "gen_calendar_panel", label: "一键生成「QCalendarWidget 排班 / 按日钻取月历联动面板」", kbd: "", kw: "日历 月历 排班 定检 按日 钻取 qcalendar calendar", run: () => this.openCalendarPanelModal() },
       { id: "gen_split_action_group", label: "一键生成「QToolButton 分裂下拉菜单操作组 (ctrl_split_button)」", kbd: "", kw: "分裂按钮 下拉菜单 动作组 快捷操作 split button menu qtoolbutton", run: () => this.openSplitActionGroupModal() },
       { id: "gen_date_range_filter", label: "一键生成「快捷时段日期区间筛选条 (ctrl_date_range)」", kbd: "", kw: "日期区间 时段筛选 近7日 本月 今日 date range filter", run: () => this.openDateRangeFilterModal() },
+      { id: "gen_asset_tree_panel", label: "一键生成「QTreeView 资产设备拓扑树导航面板 (ctrl_tree)」", kbd: "", kw: "拓扑树 资产树 设备树 组织树 导航 qtreeview ctrl_tree", run: () => this.openAssetTreePanelModal() },
+      { id: "gen_lcd_meter_strip", label: "一键生成「QLCDNumber 七段工业数码管仪表阵 (ctrl_lcd)」", kbd: "", kw: "数码管 仪表 lcd qlcdnumber 七段 工业读数 meter strip", run: () => this.openLcdMeterStripModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -17098,6 +17100,325 @@ export class ScreenDesigner {
       const res = this.generateDateRangeFilter({
         defaultPreset: mask.querySelector("#bdrfPreset").value,
         bindRefresh: mask.querySelector("#bdrfBind").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QTreeView 资产拓扑浏览器：生成原生 ctrl_tree 并绑定 onNodeClick -> set_var + refresh_widget
+   * @param {{preset?:"energy_assets"|"dc_racks"|"org_regions", bindRefresh?:boolean}} opts
+   */
+  generateAssetTreePanel(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetId: "", interactionIds: [] };
+    const preset = ["energy_assets", "dc_racks", "org_regions"].includes(opts.preset) ? opts.preset : "energy_assets";
+    const bindRefresh = opts.bindRefresh !== false;
+
+    const presets = {
+      energy_assets: {
+        title: "新能源场站设备拓扑树",
+        varName: "selected_asset_node",
+        nodes: [
+          {
+            id: "st_01", label: "一期光伏储能站", value: "STATION-01",
+            children: [
+              { id: "sub_01", label: "110kV 升压站", value: "SUB-01", children: [{ id: "trf_01", label: "1# 主变压器", value: "TRF-01" }] },
+              { id: "inv_grp", label: "光伏逆变器方阵", value: "INV-GRP", children: [{ id: "inv_01", label: "1# 逆变器", value: "INV-01" }, { id: "inv_02", label: "2# 逆变器", value: "INV-02" }] },
+              { id: "ess_01", label: "储能 PCS 舱", value: "ESS-01" },
+            ],
+          },
+        ],
+      },
+      dc_racks: {
+        title: "数据中心机柜资产树",
+        varName: "selected_rack_node",
+        nodes: [
+          {
+            id: "dc_a", label: "A栋核心机房", value: "DC-A",
+            children: [
+              { id: "row_01", label: "A01 冷通道列", value: "ROW-A01", children: [{ id: "srv_01", label: "数据库主节点", value: "DB-01" }, { id: "srv_02", label: "应用网关节点", value: "GW-01" }] },
+              { id: "ups_01", label: "双路 UPS 配电列", value: "UPS-01" },
+            ],
+          },
+        ],
+      },
+      org_regions: {
+        title: "集团区域组织架构树",
+        varName: "selected_org_node",
+        nodes: [
+          {
+            id: "hq", label: "集团总部", value: "HQ",
+            children: [
+              { id: "reg_n", label: "华北大区", value: "NORTH", children: [{ id: "br_bj", label: "北京中心", value: "BJ" }, { id: "br_tj", label: "天津分部", value: "TJ" }] },
+              { id: "reg_e", label: "华东大区", value: "EAST", children: [{ id: "br_sh", label: "上海中心", value: "SH" }, { id: "br_hz", label: "杭州分部", value: "HZ" }] },
+            ],
+          },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成 QTreeView 资产设备拓扑树面板");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const wid = uid("w_tree");
+    widgets.push({
+      id: wid,
+      type: "ctrl_tree",
+      title: tpl.title,
+      x: 24,
+      y: 88,
+      w: 270,
+      h: 440,
+      z: maxZ + 2,
+      style: {
+        nodes: JSON.parse(JSON.stringify(tpl.nodes)),
+        varName: tpl.varName,
+        bgColor: "rgba(15, 23, 42, 0.90)",
+        borderColor: "rgba(56, 189, 248, 0.35)",
+        textColor: "#E2E8F0",
+        radius: 10,
+      },
+    });
+
+    const vars = (cfg.variables = Array.isArray(cfg.variables) ? cfg.variables : []);
+    if (!vars.some((v) => v && v.name === tpl.varName)) {
+      vars.push({ name: tpl.varName, label: `${tpl.title}选中节点`, type: "string", default: tpl.nodes[0].value });
+    }
+
+    const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
+    const ixIds = [];
+    const ixVar = uid("ix_trvar");
+    interactions.push({
+      id: ixVar,
+      sourceId: wid,
+      signal: "onNodeClick",
+      slot: "set_var",
+      targetId: "",
+      params: { varName: tpl.varName, value: "{{event.value}}" },
+    });
+    ixIds.push(ixVar);
+
+    if (bindRefresh) {
+      const dataTypes = new Set(["kpi", "bar", "line", "pie", "table", "gauge", "area", "scatter", "ctrl_lcd"]);
+      const targets = widgets.filter((w) => w.id !== wid && (dataTypes.has(w.type) || w.datasetId)).map((w) => w.id);
+      const ixRef = uid("ix_trref");
+      interactions.push({
+        id: ixRef,
+        sourceId: wid,
+        signal: "onNodeClick",
+        slot: "refresh_widget",
+        targetId: targets[0] || "",
+        params: { targets },
+      });
+      ixIds.push(ixRef);
+    }
+
+    this.selectedId = wid;
+    this.multiSelected = new Set([wid]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」并绑定 onNodeClick 联动`, "ok");
+    return { ok: true, widgetId: wid, preset, varName: tpl.varName, interactionIds: ixIds };
+  }
+
+  /** 打开「QTreeView 资产设备拓扑树导航面板」弹窗 */
+  openAssetTreePanelModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biAssetTreeModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biAssetTreeModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 QTreeView 资产设备拓扑树</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="batClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>拓扑树业务预设</span>
+            <select id="batPreset" class="input-sm">
+              <option value="energy_assets" selected>新能源场站 → 升压站 → 逆变器/储能树</option>
+              <option value="dc_racks">数据中心机房 → 机柜 → 服务器资产树</option>
+              <option value="org_regions">集团 → 大区 → 分部组织架构树</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="batBind" checked /> 点击树节点时自动刷新同页数据组件
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="batCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="batRun">生成拓扑树</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#batClose").onclick = close;
+    mask.querySelector("#batCancel").onclick = close;
+    mask.querySelector("#batRun").onclick = () => {
+      const res = this.generateAssetTreePanel({
+        preset: mask.querySelector("#batPreset").value,
+        bindRefresh: mask.querySelector("#batBind").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QLCDNumber 工业数字仪表条：在 ctrl_group_box 内生成 4 路七段数码管屏 (ctrl_lcd)
+   * @param {{preset?:"grid_elec"|"dc_power"|"prod_line", theme?:"dark"|"light"}} opts
+   */
+  generateLcdMeterStrip(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const preset = ["grid_elec", "dc_power", "prod_line"].includes(opts.preset) ? opts.preset : "grid_elec";
+    const isLight = opts.theme === "light";
+
+    const presets = {
+      grid_elec: {
+        title: "并网电气核心量测数码管阵",
+        meters: [
+          { title: "电网频率", unit: "Hz", decimals: 2, defaultValue: 50.01, color: "#22D3EE" },
+          { title: "母线电压", unit: "kV", decimals: 2, defaultValue: 110.42, color: "#34D399" },
+          { title: "总有功出力", unit: "MW", decimals: 1, defaultValue: 48.6, color: "#F59E0B" },
+          { title: "功率因数", unit: "cosφ", decimals: 3, defaultValue: 0.992, color: "#A78BFA" },
+        ],
+      },
+      dc_power: {
+        title: "机房供电与动环数码管阵",
+        meters: [
+          { title: "总IT负载", unit: "kW", decimals: 1, defaultValue: 642.5, color: "#38BDF8" },
+          { title: "实时 PUE", unit: "", decimals: 2, defaultValue: 1.26, color: "#34D399" },
+          { title: "冷通道温度", unit: "℃", decimals: 1, defaultValue: 21.8, color: "#F59E0B" },
+          { title: "市电频率", unit: "Hz", decimals: 2, defaultValue: 50.00, color: "#A78BFA" },
+        ],
+      },
+      prod_line: {
+        title: "产线节拍与实时产出数码管阵",
+        meters: [
+          { title: "主轴转速", unit: "RPM", decimals: 0, defaultValue: 1480, color: "#22D3EE" },
+          { title: "当日产量", unit: "PCS", decimals: 0, defaultValue: 2840, color: "#34D399" },
+          { title: "直通良率", unit: "%", decimals: 2, defaultValue: 98.75, color: "#F59E0B" },
+          { title: "运行电流", unit: "A", decimals: 1, defaultValue: 36.4, color: "#FB7185" },
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const widgets = this.widgets || [];
+    const maxZ = widgets.reduce((m, w) => Math.max(m, Number(w.z || 1)), 1);
+
+    this.snapshot("生成 QLCDNumber 七段数码管仪表阵");
+    const uid = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const boxId = uid("w_lcdbox");
+    const boxW = 760;
+    const boxH = 148;
+    const created = [];
+
+    created.push({
+      id: boxId,
+      type: "ctrl_group_box",
+      title: tpl.title,
+      x: 48,
+      y: 88,
+      w: boxW,
+      h: boxH,
+      z: maxZ + 1,
+      style: {
+        bgColor: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.92)",
+        borderColor: isLight ? "#CBD5E1" : "rgba(34, 211, 238, 0.35)",
+        textColor: isLight ? "#0F172A" : "#E2E8F0",
+        radius: 10,
+      },
+    });
+
+    const gap = 12;
+    const meterW = Math.floor((boxW - 32 - gap * 3) / 4);
+    tpl.meters.forEach((m, idx) => {
+      created.push({
+        id: uid("w_lcd"),
+        type: "ctrl_lcd",
+        parentId: boxId,
+        title: m.title,
+        x: 16 + idx * (meterW + gap),
+        y: 42,
+        w: meterW,
+        h: 90,
+        z: maxZ + 2,
+        style: {
+          valueMode: "signal",
+          decimals: m.decimals,
+          unit: m.unit,
+          defaultValue: m.defaultValue,
+          color: m.color,
+          bgColor: isLight ? "#0F172A" : "#020617",
+          borderColor: "rgba(148, 163, 184, 0.28)",
+          radius: 8,
+        },
+      });
+    });
+
+    created.forEach((w) => widgets.push(w));
+    this.selectedId = boxId;
+    this.multiSelected = new Set([boxId]);
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${tpl.title}」（4 路原生 QLCDNumber 数码管）`, "ok");
+    return { ok: true, containerId: boxId, widgetIds: created.map((w) => w.id), meterCount: tpl.meters.length, preset };
+  }
+
+  /** 打开「QLCDNumber 七段工业数码管仪表阵」弹窗 */
+  openLcdMeterStripModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biLcdStripModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biLcdStripModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成 QLCDNumber 七段数码管仪表阵</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="blmClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>量测仪表阵预设</span>
+            <select id="blmPreset" class="input-sm">
+              <option value="grid_elec" selected>并网电气核心量测 (频率 / 电压 / 有功 / cosφ)</option>
+              <option value="dc_power">机房供电与动环 (IT负载 / PUE / 冷通道温 / 频率)</option>
+              <option value="prod_line">产线运行参数 (转速 / 日产量 / 良率 / 电流)</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>外框风格</span>
+            <select id="blmTheme" class="input-sm">
+              <option value="dark" selected>深色指挥</option>
+              <option value="light">浅色外框 + 暗底数码管</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="blmCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="blmRun">生成数码管阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#blmClose").onclick = close;
+    mask.querySelector("#blmCancel").onclick = close;
+    mask.querySelector("#blmRun").onclick = () => {
+      const res = this.generateLcdMeterStrip({
+        preset: mask.querySelector("#blmPreset").value,
+        theme: mask.querySelector("#blmTheme").value,
       });
       if (res.ok) close();
     };

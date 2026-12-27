@@ -15324,6 +15324,8 @@ export class SheetDesigner {
       { id: "build_breakeven_sheet", label: "一键生成「盈亏平衡点 (BEP) 与安全边际本量利测算模型表」", kbd: "", kw: "盈亏平衡 bep 保本点 边际贡献 安全边际 本量利 cvp breakeven", run: () => this._openBreakevenSheetModal() },
       { id: "build_dupont_sheet", label: "一键生成「杜邦财务分析 (ROE 三因子拆解) 活公式模型表」", kbd: "", kw: "杜邦 roe 净资产收益率 净利率 周转率 权益乘数 财报 dupont", run: () => this._openDupontSheetModal() },
       { id: "build_eoq_inventory_sheet", label: "一键生成「库存经济订货批量 (EOQ) 与再订货点 (ROP) 补货表」", kbd: "", kw: "库存 补货 经济订货批量 eoq rop 再订货点 安全库存 备件 inventory", run: () => this._openEoqInventoryModal() },
+      { id: "build_tou_tariff_sheet", label: "一键生成「峰谷平分时电费结算与综合度电成本表 (TOU Tariff)」", kbd: "", kw: "峰谷平 分时电价 电费 结算 度电成本 储能 套利 tou tariff", run: () => this._openTouTariffModal() },
+      { id: "build_ar_aging_sheet", label: "一键生成「应收账款账龄矩阵与坏账准备测算表 (AR Aging)」", kbd: "", kw: "应收账款 账龄 坏账准备 逾期 财务 催收 ar aging", run: () => this._openArAgingModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -27585,6 +27587,281 @@ export class SheetDesigner {
     mask.querySelector("#seoqCancel").onclick = close;
     mask.querySelector("#seoqRun").onclick = () => {
       const res = this._buildEoqInventorySheet({ preset: mask.querySelector("#seoqPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴能源与工商业储能结算模型：一键生成「尖/峰/平/谷分时电费结算与综合度电成本表 (TOU)」
+   * @param {{preset?:"industrial_tou"|"storage_arb"}} opts
+   */
+  _buildTouTariffSheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = opts.preset === "storage_arb" ? "storage_arb" : "industrial_tou";
+
+    const presets = {
+      industrial_tou: {
+        baseName: "分时电费结算表_工商业",
+        rows: [
+          ["尖峰时段", 12000, 1.38, "11:00-12:00 / 19:00-21:00"],
+          ["高峰时段", 38000, 1.08, "09:00-11:00 / 17:00-19:00"],
+          ["平段时段", 45000, 0.68, "07:00-09:00 / 12:00-17:00"],
+          ["低谷时段", 55000, 0.32, "23:00-07:00 夜间低谷"],
+        ],
+      },
+      storage_arb: {
+        baseName: "分时电价结算_储能站",
+        rows: [
+          ["尖峰放电", 8000, 1.45, "迎峰度夏尖峰高价段"],
+          ["高峰放电", 22000, 1.12, "日间负荷高峰放电"],
+          ["平段运行", 10000, 0.70, "平段备用调峰"],
+          ["低谷充电", 40000, 0.28, "谷段集中充电蓄能"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成峰谷平分时电费结算表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    ["分时档位", "电量 (kWh)", "电价 (元/kWh)", "电费金额 (元)", "电量占比", "电费占比", "时段说明"].forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, style: { ...hdrStyle } };
+    });
+
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const exR = r + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      cells[`${r},0`] = { value: row[0], style: { bold: true, align: "center", bg } };
+      cells[`${r},1`] = { value: row[1], style: { align: "right", bg: "#FFFBEB", numFmt: "#,##0" } };
+      cells[`${r},2`] = { value: row[2], style: { align: "right", bg: "#FFFBEB", numFmt: "0.0000" } };
+      cells[`${r},3`] = { value: `=ROUND(B${exR}*C${exR},2)`, style: { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "#,##0.00" } };
+      cells[`${r},4`] = { value: `=IF($B$6=0,0,ROUND(B${exR}/$B$6,4))`, style: { align: "right", bg, numFmt: "0.0%" } };
+      cells[`${r},5`] = { value: `=IF($D$6=0,0,ROUND(D${exR}/$D$6,4))`, style: { align: "right", bg, numFmt: "0.0%" } };
+      cells[`${r},6`] = { value: row[3], style: { align: "left", bg, color: "#475569" } };
+    });
+
+    // 第 5 行（Excel 6）：合计与综合加权度电单价
+    const totStyle = { bold: true, align: "right", bg: "#DBEAFE", color: "#1E3A8A" };
+    cells["5,0"] = { value: "合计 / 综合单价", style: { ...totStyle, align: "center" } };
+    cells["5,1"] = { value: "=SUM(B2:B5)", style: { ...totStyle, numFmt: "#,##0" } };
+    cells["5,2"] = { value: "=IF(B6=0,0,ROUND(D6/B6,4))", style: { ...totStyle, bg: "#DCFCE7", color: "#166534", numFmt: "0.0000" } };
+    cells["5,3"] = { value: "=SUM(D2:D5)", style: { ...totStyle, numFmt: "#,##0.00" } };
+    cells["5,4"] = { value: "=SUM(E2:E5)", style: { ...totStyle, numFmt: "0.0%" } };
+    cells["5,5"] = { value: "=SUM(F2:F5)", style: { ...totStyle, numFmt: "0.0%" } };
+    cells["5,6"] = { value: "C6 为加权综合度电单价", style: { align: "left", bg: "#DBEAFE", color: "#1E3A8A" } };
+
+    // 第 7 行（Excel 8）：峰谷价差关键摘要
+    cells["7,0"] = { value: "尖谷最大价差", style: { bold: true, align: "center", bg: "#FEF3C7", color: "#92400E" } };
+    cells["7,1"] = { value: "=ROUND(C2-C5,4)", style: { bold: true, align: "right", bg: "#FEF3C7", color: "#92400E", numFmt: "0.0000" } };
+    cells["7,2"] = { value: "元/kWh", style: { align: "center", bg: "#FEF3C7" } };
+    cells["7,3"] = { value: "低谷电量占比", style: { bold: true, align: "center", bg: "#F0FDF4", color: "#166534" } };
+    cells["7,4"] = { value: "=E5", style: { bold: true, align: "right", bg: "#F0FDF4", color: "#166534", numFmt: "0.0%" } };
+
+    sheets.push({
+      name: newName,
+      rows: 14,
+      cols: 8,
+      colWidths: { 0: 126, 1: 112, 2: 116, 3: 124, 4: 92, 5: 92, 6: 196 },
+      rowHeights: { 0: 28, 5: 28 },
+      freeze: { row: 1, col: 1 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: 7, c2: 6 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含综合度电单价与尖谷价差活公式）`, "ok");
+    return { ok: true, sheetName: newName, preset, totalRow: 5 };
+  }
+
+  /** 打开「峰谷平分时电费结算表」弹窗 */
+  _openTouTariffModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetTouModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetTouModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成峰谷平分时电费结算表 (TOU)</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="stouClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>结算场景模板</span>
+            <select id="stouPreset" class="input-sm">
+              <option value="industrial_tou" selected>工商业大工业峰谷平分时电费结算表</option>
+              <option value="storage_arb">储能电站尖峰放电 / 低谷充电收益核算表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="stouCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="stouRun">生成结算表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#stouClose").onclick = close;
+    mask.querySelector("#stouCancel").onclick = close;
+    mask.querySelector("#stouRun").onclick = () => {
+      const res = this._buildTouTariffSheet({ preset: mask.querySelector("#stouPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴财务信用风控账龄模型：一键生成「应收账款账龄结构与坏账准备测算表 (AR Aging)」
+   * @param {{preset?:"b2b_project"|"energy_settlement"}} opts
+   */
+  _buildArAgingSheet(opts = {}) {
+    if (!this.report?.config) return { ok: false };
+    const preset = opts.preset === "energy_settlement" ? "energy_settlement" : "b2b_project";
+
+    const presets = {
+      b2b_project: {
+        baseName: "应收账款账龄与坏账测算",
+        rates: [0.01, 0.05, 0.20, 0.50],
+        customers: [
+          ["华能智慧能源", 420000, 120000, 0, 0],
+          ["东方装备制造", 180000, 90000, 60000, 20000],
+          ["中辰工业园区", 260000, 0, 40000, 0],
+          ["星海物流科技", 95000, 50000, 80000, 100000],
+        ],
+      },
+      energy_settlement: {
+        baseName: "售电应收账龄与坏账测算",
+        rates: [0.005, 0.03, 0.15, 0.40],
+        customers: [
+          ["省电网公司电费", 1850000, 0, 0, 0],
+          ["园区隔墙售电A", 320000, 85000, 20000, 0],
+          ["绿电直供客户B", 240000, 110000, 45000, 30000],
+          ["工商业屋顶业主C", 150000, 60000, 0, 15000],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const sheets = this.report.config.sheets || (this.report.config.sheets = []);
+    this.snapshot("生成应收账款账龄与坏账准备测算表");
+
+    let newName = tpl.baseName;
+    let seq = 2;
+    while (sheets.some((s) => s.name === newName)) newName = `${tpl.baseName}_${seq++}`;
+
+    const cells = {};
+    const hdrStyle = { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" };
+    ["客户名称", "0-30天", "31-60天", "61-90天", "90天以上", "应收合计", "坏账准备", "应收净额"].forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, style: { ...hdrStyle } };
+    });
+
+    // 第 1 行（Excel 2）：坏账计提比例参数行
+    const rateStyle = { bold: true, align: "right", bg: "#FEF3C7", color: "#92400E", numFmt: "0.0%" };
+    cells["1,0"] = { value: "预期信用损失计提率", style: { bold: true, align: "left", bg: "#FEF3C7", color: "#92400E" } };
+    tpl.rates.forEach((rt, i) => {
+      cells[`1,${i + 1}`] = { value: rt, style: { ...rateStyle } };
+    });
+    cells["1,5"] = { value: "—", style: { align: "center", bg: "#FEF3C7" } };
+    cells["1,6"] = { value: "SUMPRODUCT", style: { align: "center", bg: "#FEF3C7", color: "#92400E" } };
+    cells["1,7"] = { value: "合计-坏账", style: { align: "center", bg: "#FEF3C7", color: "#92400E" } };
+
+    // 第 2..N+1 行（Excel 3..N+2）：客户账龄明细
+    tpl.customers.forEach((row, idx) => {
+      const r = idx + 2;
+      const exR = r + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      cells[`${r},0`] = { value: row[0], style: { bold: true, align: "left", bg } };
+      for (let k = 1; k <= 4; k++) {
+        cells[`${r},${k}`] = { value: row[k], style: { align: "right", bg, numFmt: "#,##0.00" } };
+      }
+      cells[`${r},5`] = { value: `=SUM(B${exR}:E${exR})`, style: { bold: true, align: "right", bg: "#EFF6FF", color: "#1E3A8A", numFmt: "#,##0.00" } };
+      cells[`${r},6`] = { value: `=ROUND(SUMPRODUCT($B$2:$E$2,B${exR}:E${exR}),2)`, style: { bold: true, align: "right", bg: "#FEE2E2", color: "#991B1B", numFmt: "#,##0.00" } };
+      cells[`${r},7`] = { value: `=ROUND(F${exR}-G${exR},2)`, style: { bold: true, align: "right", bg: "#F0FDF4", color: "#15803D", numFmt: "#,##0.00" } };
+    });
+
+    // 合计行 & 账龄结构占比行
+    const totR = tpl.customers.length + 2;
+    const totExR = totR + 1;
+    const lastExR = tpl.customers.length + 2;
+    const pctR = totR + 1;
+    const totStyle = { bold: true, align: "right", bg: "#DBEAFE", color: "#1E3A8A", numFmt: "#,##0.00" };
+    cells[`${totR},0`] = { value: "合计余额", style: { ...totStyle, align: "center" } };
+    for (let c = 1; c <= 7; c++) {
+      const cL = colToLetters(c);
+      cells[`${totR},${c}`] = { value: `=SUM(${cL}3:${cL}${lastExR})`, style: { ...totStyle } };
+    }
+
+    const pStyle = { bold: true, align: "right", bg: "#F8FAFC", color: "#334155", numFmt: "0.0%" };
+    cells[`${pctR},0`] = { value: "账龄结构占比 / 综合计提率", style: { ...pStyle, align: "left" } };
+    for (let c = 1; c <= 5; c++) {
+      const cL = colToLetters(c);
+      cells[`${pctR},${c}`] = { value: `=IF($F$${totExR}=0,0,ROUND(${cL}${totExR}/$F$${totExR},4))`, style: { ...pStyle } };
+    }
+    cells[`${pctR},6`] = { value: `=IF(F${totExR}=0,0,ROUND(G${totExR}/F${totExR},4))`, style: { ...pStyle, color: "#991B1B" } };
+    cells[`${pctR},7`] = { value: `=IF(F${totExR}=0,0,ROUND(H${totExR}/F${totExR},4))`, style: { ...pStyle, color: "#15803D" } };
+
+    sheets.push({
+      name: newName,
+      rows: Math.max(16, pctR + 4),
+      cols: 10,
+      colWidths: { 0: 152, 1: 106, 2: 106, 3: 106, 4: 106, 5: 118, 6: 112, 7: 118 },
+      rowHeights: { 0: 28, 1: 26, [totR]: 28 },
+      freeze: { row: 2, col: 1 },
+      merges: [],
+      conditionalFormats: [],
+      cells,
+    });
+    this.activeSheetIdx = sheets.length - 1;
+    this.sel = { r1: 0, c1: 0, r2: pctR, c2: 7 };
+    this.renderAll?.();
+    showToast(`已生成「${newName}」（含 SUMPRODUCT 坏账准备与账龄占比）`, "ok");
+    return { ok: true, sheetName: newName, preset, customerCount: tpl.customers.length, totalRow: totR };
+  }
+
+  /** 打开「应收账款账龄矩阵与坏账准备测算表」弹窗 */
+  _openArAgingModal() {
+    if (!this.report?.config) return;
+    const old = document.getElementById("sheetArAgingModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetArAgingModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成应收账款账龄与坏账准备测算表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="saaClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>行业账龄模板</span>
+            <select id="saaPreset" class="input-sm">
+              <option value="b2b_project" selected>B2B 工程项目应收账款账龄矩阵</option>
+              <option value="energy_settlement">电力/新能源售电结算应收账龄矩阵</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="saaCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="saaRun">生成账龄表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#saaClose").onclick = close;
+    mask.querySelector("#saaCancel").onclick = close;
+    mask.querySelector("#saaRun").onclick = () => {
+      const res = this._buildArAgingSheet({ preset: mask.querySelector("#saaPreset").value });
       if (res.ok) close();
     };
   }

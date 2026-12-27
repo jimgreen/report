@@ -19495,6 +19495,8 @@ export class DocDesigner {
       { id: "insert_release_runbook_tbl", label: "一键插入「系统发布上线与应急回滚检查单 (Release Runbook)」", kbd: "", kw: "发布 上线 割接 回滚 检查单 runbook release rollback", run: () => this._openReleaseRunbookModal() },
       { id: "audit_paired_punct", label: "全文成对标点 (引号/括号/书名号) 闭合完整性校对体检", kbd: "", kw: "标点 配对 闭合 括号 引号 书名号 校对 体检 paired punct", run: () => this._openAuditPairedPunctModal() },
       { id: "insert_shift_handover_tbl", label: "一键插入「7×24 运维值班交接班记录表」", kbd: "", kw: "值班 交接班 运维 班次 记录表 noc 场站 shift handover", run: () => this._openShiftHandoverModal() },
+      { id: "doc_word_freq_tbl", label: "全文「高频关键词与专业术语词频 Top-N 统计表」", kbd: "", kw: "词频 关键词 高频 术语 统计 密度 top n word freq", run: () => this._openDocWordFreqModal() },
+      { id: "insert_escalation_tbl", label: "一键插入「重大故障升级路径与应急响应矩阵表 (Escalation)」", kbd: "", kw: "故障 升级 响应 应急 矩阵 上报 路径 escalation matrix", run: () => this._openEscalationMatrixModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -30361,6 +30363,277 @@ export class DocDesigner {
     mask.querySelector("#dshCancel").onclick = close;
     mask.querySelector("#dshRun").onclick = () => {
       const res = this._insertShiftHandoverTable({ preset: mask.querySelector("#dshPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 文档主题密度与文本审校统计：提取全文高频中英文关键词并生成 Top-N 词频统计表
+   * @param {{topN?:number, minLen?:number}} opts
+   */
+  _insertDocWordFreqTable(opts = {}) {
+    if (!this.config) return { ok: false, terms: [] };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const topN = Math.max(5, Math.min(30, Math.round(Number(opts.topN || 10)) || 10));
+    const minLen = Math.max(2, Math.min(4, Math.round(Number(opts.minLen || 2)) || 2));
+
+    const stopWords = new Set([
+      "我们", "可以", "进行", "通过", "以及", "对于", "按照", "相关", "主要", "实现", "系统", "情况",
+      "一个", "其中", "同时", "已经", "需要", "应当", "或者", "如果", "因为", "所以", "工作", "完成",
+      "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
+    ]);
+
+    const freq = new Map();
+    const bump = (w) => {
+      if (!w || w.length < minLen || stopWords.has(w.toLowerCase())) return;
+      freq.set(w, (freq.get(w) || 0) + 1);
+    };
+
+    blks.forEach((b) => {
+      if (!b || !["paragraph", "heading", "callout"].includes(b.type)) return;
+      const raw = String(b.text ?? "").replace(/<[^>]+>/g, " ");
+      // 1. 提取英文/数字技术术语（如 SCADA, OEE, IEC-104, API）
+      const enHits = raw.match(/[A-Za-z][A-Za-z0-9_\-]{1,24}/g) || [];
+      enHits.forEach((t) => bump(t));
+      // 2. 提取连续中文片段并按 2-gram / 完整短词计数（长片段提取定长高频词组）
+      const zhSegs = raw.match(/[\u4e00-\u9fff]{2,}/g) || [];
+      zhSegs.forEach((seg) => {
+        if (seg.length <= 4) {
+          bump(seg);
+        } else {
+          for (let i = 0; i <= seg.length - minLen; i++) {
+            bump(seg.slice(i, i + minLen));
+          }
+        }
+      });
+    });
+
+    const sorted = [...freq.entries()]
+      .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0], "zh-Hans-CN"))
+      .slice(0, topN);
+    if (!sorted.length) {
+      showToast("未在正文中提取到足够的有效高频词汇", "info");
+      return { ok: false, terms: [] };
+    }
+
+    const totalHits = sorted.reduce((s, x) => s + x[1], 0) || 1;
+    const cells = {};
+    ["排名", "高频关键词 / 术语", "出现频次", "Top-N 占比"].forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+    });
+    sorted.forEach(([term, cnt], idx) => {
+      const r = idx + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      const pct = `${((cnt / totalHits) * 100).toFixed(1)}%`;
+      cells[`${r},0`] = { value: String(r), display: String(r), style: { bold: idx < 3, align: "center", bg } };
+      cells[`${r},1`] = { value: term, display: term, style: { bold: idx < 3, align: "left", bg } };
+      cells[`${r},2`] = { value: String(cnt), display: String(cnt), style: { align: "right", bg } };
+      cells[`${r},3`] = { value: pct, display: pct, style: { align: "right", bg } };
+    });
+
+    this.pushUndo?.("生成全文高频关键词词频统计表");
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hBlk = { id: uid(), type: "heading", level: 2, text: `全文高频关键词词频统计表 (Top ${sorted.length})` };
+    const tBlk = {
+      id: uid(),
+      type: "table",
+      caption: `全文高频关键词词频统计表 (Top ${sorted.length})`,
+      repeatHeader: true,
+      staticGrid: {
+        rows: sorted.length + 1,
+        cols: 4,
+        colWidths: { "0": 68, "1": 270, "2": 120, "3": 132 },
+        cells,
+      },
+    };
+    blks.push(hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    showToast(`已生成全文 Top ${sorted.length} 高频词统计表（首位：${sorted[0][0]} ×${sorted[0][1]}）`, "ok");
+    return { ok: true, tableId: tBlk.id, terms: sorted.map(([term, count]) => ({ term, count })) };
+  }
+
+  /** 打开「全文高频关键词与术语词频 Top-N 统计表」弹窗 */
+  _openDocWordFreqModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docWordFreqModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docWordFreqModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成全文高频关键词词频统计表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dwfClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>提取数量 (Top N)</span>
+              <select id="dwfTopN" class="input-sm mono">
+                <option value="10" selected>Top 10</option>
+                <option value="15">Top 15</option>
+                <option value="20">Top 20</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>最小词长</span>
+              <select id="dwfMinLen" class="input-sm mono">
+                <option value="2" selected>2 字符</option>
+                <option value="3">3 字符</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dwfCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dwfRun">生成词频表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dwfClose").onclick = close;
+    mask.querySelector("#dwfCancel").onclick = close;
+    mask.querySelector("#dwfRun").onclick = () => {
+      const res = this._insertDocWordFreqTable({
+        topN: Number(mask.querySelector("#dwfTopN").value),
+        minLen: Number(mask.querySelector("#dwfMinLen").value),
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 ITIL 与电力应急指挥体系：一键插入「重大故障升级路径与应急响应矩阵表 (Escalation Matrix)」
+   * @param {{preset?:"it_incident"|"energy_emergency"|"sec_incident"}} opts
+   */
+  _insertEscalationMatrixTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["it_incident", "energy_emergency", "sec_incident"].includes(opts.preset) ? opts.preset : "it_incident";
+
+    const presets = {
+      it_incident: {
+        title: "IT 系统故障四级升级路径与应急响应矩阵表",
+        hdrs: ["响应级别", "升级触发条件", "响应时限", "责任角色", "通报渠道"],
+        colWidths: { "0": 82, "1": 195, "2": 82, "3": 115, "4": 116 },
+        rows: [
+          ["L1 一线值班", "监控首次告警或用户工单接入", "≤ 5 分钟", "7×24 监控值班员", "工单 / 企微告警群"],
+          ["L2 专项支持", "15 分钟未定位或核心模块不可用", "≤ 15 分钟", "研发/DBA 二线专家", "电话直呼 + 应急室"],
+          ["L3 架构指挥", "影响 >30% 业务或超 30 分钟未恢复", "≤ 30 分钟", "技术总监 / 运维负责人", "战情会议 + 短信群发"],
+          ["L4 高管决策", "重大生产中断 / 数据安全或监管涉事", "≤ 60 分钟", "分管副总 / 客户总代表", "正式事故专报"],
+        ],
+      },
+      energy_emergency: {
+        title: "新能源场站重大异常升级与应急响应路径表",
+        hdrs: ["升级等级", "触发工况", "响应时限", "指挥与执行角色", "汇报对象"],
+        colWidths: { "0": 82, "1": 195, "2": 82, "3": 115, "4": 116 },
+        rows: [
+          ["L1 场站值班", "单台逆变器/箱变故障或一般遥信告警", "≤ 5 分钟", "场站值班长", "集控中心日志"],
+          ["L2 检修驰援", "集电线路跳闸或 >20% 出力受限", "≤ 15 分钟", "电气检修班 / 场站长", "地调值班 + 区域中心"],
+          ["L3 区域应急", "主变跳闸全站失压或储能热失控预警", "≤ 30 分钟", "区域生产副总", "省调 + 公司应急办"],
+          ["L4 集团响应", "人身安全 / 重大设备损毁或涉网事故", "立即上报", "集团应急指挥部", "能源监管机构"],
+        ],
+      },
+      sec_incident: {
+        title: "信息安全事件分级上报与应急处置矩阵表",
+        hdrs: ["事件级别", "判定特征", "隔离时限", "处置牵头人", "外部通报"],
+        colWidths: { "0": 82, "1": 195, "2": 82, "3": 115, "4": 116 },
+        rows: [
+          ["L1 低危告警", "常规端口扫描或单次爆破拦截", "≤ 30 分钟", "SOC 安全运营员", "内部周报汇总"],
+          ["L2 中危事件", "非核心终端异常外连或弱口令泄露", "≤ 15 分钟", "安全应急响应组", "安全负责人"],
+          ["L3 高危入侵", "核心服务器提权或横向移动痕迹", "≤ 10 分钟", "CISO / 网安总监", "断网隔离 + 专案复盘"],
+          ["L4 特别重大", "核心生产数据泄露或勒索加密瘫痪", "立即断链", "企业安全委员会", "公安网安 / 主管部门"],
+        ],
+      },
+    };
+    const tpl = presets[preset];
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { value: h, display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF" } };
+    });
+    const lvlColors = [
+      { bg: "#DBEAFE", color: "#1E40AF" },
+      { bg: "#FEF3C7", color: "#92400E" },
+      { bg: "#FFEDD5", color: "#9A3412" },
+      { bg: "#FEE2E2", color: "#991B1B" },
+    ];
+    tpl.rows.forEach((row, idx) => {
+      const r = idx + 1;
+      const bg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        if (c === 0) {
+          const lc = lvlColors[Math.min(idx, lvlColors.length - 1)];
+          cells[`${r},0`] = { value: val, display: val, style: { bold: true, align: "center", bg: lc.bg, color: lc.color } };
+        } else {
+          const align = c === 2 ? "center" : "left";
+          cells[`${r},${c}`] = { value: val, display: val, style: { align, bg, ...(c === 2 ? { bold: true } : {}) } };
+        }
+      });
+    });
+
+    this.pushUndo?.("插入重大故障升级路径与应急响应矩阵表");
+    const uid = () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hBlk = { id: uid(), type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: uid(),
+      type: "table",
+      caption: tpl.title,
+      repeatHeader: true,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: { ...tpl.colWidths },
+        cells,
+      },
+    };
+    const curIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertAt = curIdx >= 0 ? curIdx + 1 : blks.length;
+    blks.splice(insertAt, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    showToast(`已插入「${tpl.title}」（L1–L4 分级色标）`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「重大故障升级路径与应急响应矩阵表」弹窗 */
+  _openEscalationMatrixModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docEscalationModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docEscalationModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入故障升级路径与应急响应矩阵</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="demClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>应急响应场景模板</span>
+            <select id="demPreset" class="input-sm">
+              <option value="it_incident" selected>IT 系统故障四级升级路径与应急响应矩阵</option>
+              <option value="energy_emergency">新能源场站重大异常升级与应急响应路径</option>
+              <option value="sec_incident">信息安全事件分级上报与应急处置矩阵</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="demCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="demRun">插入响应矩阵</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#demClose").onclick = close;
+    mask.querySelector("#demCancel").onclick = close;
+    mask.querySelector("#demRun").onclick = () => {
+      const res = this._insertEscalationMatrixTable({ preset: mask.querySelector("#demPreset").value });
       if (res.ok) close();
     };
   }
