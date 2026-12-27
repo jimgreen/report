@@ -15296,6 +15296,8 @@ export class SheetDesigner {
       { id: "build_amort_sheet", label: "一键生成「分期摊还 / 固定资产直线折旧」动态公式计划表", kbd: "", kw: "等额本息 等额本金 还款 摊还 折旧 计划表 财务 amortization depreciation", run: () => this._openAmortizationModal() },
       { id: "rolling_envelope_cols", label: "选区数值「滑动窗口波动带 (Rolling Max/Min/振幅)」公式列", kbd: "", kw: "滑动 窗口 波动 最高 最低 振幅 包络 rolling max min range", run: () => this._openRollingEnvelopeModal() },
       { id: "autofit_print_layout", label: "全表 / 全工作簿「列宽行高自适应与一页宽打印规整」", kbd: "", kw: "列宽 行高 自适应 打印 一页宽 横向 冻结 autofit print layout", run: () => this._openAutoFitPrintModal() },
+      { id: "ema_smooth_col", label: "选区数值「指数平滑预测 (EMA) 与绝对误差 MAE」公式列", kbd: "", kw: "指数平滑 ema 预测 均线 误差 mae 平滑系数 exponential smoothing", run: () => this._openEmaSmoothModal() },
+      { id: "chunk_sheet_pages", label: "长表按固定条数一键拆分为「多张分页子表」 (Chunk)", kbd: "", kw: "分页 拆分 固定行数 分包 子表 chunk paginate split pages", run: () => this._openChunkSheetModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -23391,6 +23393,295 @@ export class SheetDesigner {
         fitToWidth: mask.querySelector("#sapFitW").checked,
         repeatHeader: mask.querySelector("#sapRepHdr").checked,
         freezeHeader: mask.querySelector("#sapFreeze").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 数据分析工具库：在选区数值列右侧一键派生「指数平滑预测 (EMA)」及可选「绝对误差 MAE」动态递推公式列
+   * @param {{alpha?:number, decimals?:number, withErrorCol?:boolean}} opts
+   */
+  _addEmaSmoothColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, formulaCount: 0 };
+    const { r1: selR1, c1, r2: selR2, c2 } = this.normSel;
+    const alpha = Math.max(0.05, Math.min(0.95, Number(opts.alpha ?? 0.3)));
+    const oneMinus = Number((1 - alpha).toFixed(4));
+    const decimals = Math.max(0, Math.min(4, Math.round(Number(opts.decimals ?? 2))));
+    const withErrorCol = opts.withErrorCol !== false;
+    const srcCol = c1;
+    const emaCol = c2 + 1;
+    const errCol = withErrorCol ? c2 + 2 : -1;
+    const srcL = colToLetters(srcCol);
+    const emaL = colToLetters(emaCol);
+    const errL = errCol >= 0 ? colToLetters(errCol) : "";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = selR1; r <= selR2; r++) {
+      if (parseN(cells[`${r},${srcCol}`]?.value) !== null) rowsHit.push(r);
+    }
+    if (rowsHit.length < 2) {
+      showToast("请至少选中 2 行有效数值用于计算指数平滑预测", "info");
+      return { ok: false, formulaCount: 0 };
+    }
+
+    const lastCol = errCol >= 0 ? errCol : emaCol;
+    this.snapshot(`派生指数平滑 EMA (α=${alpha}) 公式列`);
+    if (lastCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = lastCol + 1;
+
+    const hdrRow = !rowsHit.includes(selR1)
+      ? selR1
+      : (selR1 > 0 && !cells[`${selR1 - 1},${emaCol}`]?.value ? selR1 - 1 : -1);
+    const hdrStyle = { ...(hdrRow >= 0 ? (cells[`${hdrRow},${srcCol}`]?.style || {}) : {}), bold: true, align: "center", border: true, bg: "#EFF6FF" };
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${emaCol}`] = { value: `指数平滑(α=${alpha})`, comment: `递推公式：S_t = ${alpha}*X_t + ${oneMinus}*S_{t-1}`, style: { ...hdrStyle } };
+      if (errCol >= 0) {
+        cells[`${hdrRow},${errCol}`] = { value: "绝对误差", comment: "实测与平滑值之绝对偏差 |X - S|", style: { ...hdrStyle } };
+      }
+    }
+
+    const fmt = decimals === 0 ? "number0" : "number2";
+    rowsHit.forEach((r, idx) => {
+      const xlR = r + 1;
+      if (idx === 0) {
+        cells[`${r},${emaCol}`] = { value: `=${srcL}${xlR}`, style: { format: fmt, align: "right", border: true } };
+      } else {
+        const prevXl = rowsHit[idx - 1] + 1;
+        cells[`${r},${emaCol}`] = {
+          value: `=ROUND(${alpha}*${srcL}${xlR}+${oneMinus}*${emaL}${prevXl}, ${decimals})`,
+          style: { format: fmt, align: "right", border: true },
+        };
+      }
+      if (errCol >= 0) {
+        cells[`${r},${errCol}`] = {
+          value: `=ROUND(ABS(${srcL}${xlR}-${emaL}${xlR}), ${decimals})`,
+          style: { format: fmt, align: "right", border: true, bg: "#F8FAFC" },
+        };
+      }
+    });
+
+    let maeRow = -1;
+    if (errCol >= 0) {
+      maeRow = rowsHit[rowsHit.length - 1] + 1;
+      if (maeRow + 1 > (this.sheet.rows || 30)) this.sheet.rows = maeRow + 1;
+      const firstXl = rowsHit[0] + 1;
+      const lastXl = rowsHit[rowsHit.length - 1] + 1;
+      cells[`${maeRow},${emaCol}`] = { value: "平均误差 MAE", style: { bold: true, align: "center", border: true, bg: "#F1F5F9" } };
+      cells[`${maeRow},${errCol}`] = {
+        value: `=ROUND(AVERAGE(${errL}${firstXl}:${errL}${lastXl}), ${decimals})`,
+        style: { format: fmt, align: "right", bold: true, border: true, bg: "#F1F5F9" },
+      };
+    }
+
+    this.sel = { r1: selR1, c1: emaCol, r2: maeRow >= 0 ? maeRow : selR2, c2: lastCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成指数平滑 EMA (α=${alpha}) 递推公式列（${rowsHit.length} 行）`, "ok");
+    return { ok: true, emaCol, errCol, formulaCount: rowsHit.length, maeRow, alpha };
+  }
+
+  /** 打开「选区数值指数平滑预测 (EMA) 与绝对误差 MAE」弹窗 */
+  _openEmaSmoothModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetEmaModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetEmaModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>指数平滑预测 (EMA) 与误差 MAE</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="semClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 110px;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>平滑系数 α</span>
+              <select id="semAlpha" class="input-sm">
+                <option value="0.2">0.2 (强平滑去噪)</option>
+                <option value="0.3" selected>0.3 (均衡推荐)</option>
+                <option value="0.5">0.5 (灵敏响应)</option>
+                <option value="0.7">0.7 (快速跟踪近期)</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>小数位数</span>
+              <select id="semDec" class="input-sm mono">
+                <option value="1">1 位</option>
+                <option value="2" selected>2 位</option>
+                <option value="3">3 位</option>
+              </select>
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="semErr" checked /> 同步派生绝对误差列与末行 MAE 均值
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="semCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="semRun">生成平滑公式</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#semClose").onclick = close;
+    mask.querySelector("#semCancel").onclick = close;
+    mask.querySelector("#semRun").onclick = () => {
+      const res = this._addEmaSmoothColumn({
+        alpha: Number(mask.querySelector("#semAlpha").value),
+        decimals: Number(mask.querySelector("#semDec").value),
+        withErrorCol: mask.querySelector("#semErr").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 批量分包下发与分页装订：将当前长明细表按固定条数拆分为多张带表头的独立分页子表（单步撤销）
+   * @param {{rowsPerPage?:number, hasHeader?:boolean, namePrefix?:string}} opts
+   */
+  _chunkSheetIntoPages(opts = {}) {
+    const sheets = this.report?.config?.sheets;
+    const src = this.sheet;
+    if (!Array.isArray(sheets) || !src) return { ok: false, pageCount: 0 };
+    const rowsPerPage = Math.max(1, Math.min(5000, Math.round(Number(opts.rowsPerPage ?? 20))));
+    const hasHeader = opts.hasHeader !== false;
+    const srcCells = src.cells || {};
+
+    let maxR = -1;
+    let maxC = -1;
+    Object.keys(srcCells).forEach((k) => {
+      const cObj = srcCells[k];
+      if (!cObj || cObj.value === undefined || cObj.value === null || String(cObj.value).trim() === "") return;
+      const [r, c] = k.split(",").map(Number);
+      if (r > maxR) maxR = r;
+      if (c > maxC) maxC = c;
+    });
+    const startR = hasHeader ? 1 : 0;
+    const dataRows = [];
+    for (let r = startR; r <= maxR; r++) {
+      let hasVal = false;
+      for (let c = 0; c <= maxC; c++) {
+        const v = srcCells[`${r},${c}`]?.value;
+        if (v !== undefined && v !== null && String(v).trim() !== "") { hasVal = true; break; }
+      }
+      if (hasVal) dataRows.push(r);
+    }
+    const pageCount = Math.ceil(dataRows.length / rowsPerPage);
+    if (pageCount < 2) {
+      showToast(`当前表有效明细共 ${dataRows.length} 行（不超过每页 ${rowsPerPage} 行），无需拆分`, "info");
+      return { ok: false, pageCount, totalRows: dataRows.length };
+    }
+
+    const basePrefix = String(opts.namePrefix || `${src.name || "Sheet"}_第`).trim();
+    const existNames = new Set(sheets.map((s) => s.name));
+    const createdNames = [];
+
+    this.snapshot(`按每页 ${rowsPerPage} 行拆分为 ${pageCount} 张子表`);
+    const firstNewIdx = sheets.length;
+
+    for (let p = 0; p < pageCount; p++) {
+      const slice = dataRows.slice(p * rowsPerPage, (p + 1) * rowsPerPage);
+      let shName = `${basePrefix}${p + 1}页`;
+      let dup = 2;
+      while (existNames.has(shName)) shName = `${basePrefix}${p + 1}页_${dup++}`;
+      existNames.add(shName);
+      createdNames.push(shName);
+
+      const outCells = {};
+      if (hasHeader) {
+        for (let c = 0; c <= maxC; c++) {
+          const hc = srcCells[`0,${c}`];
+          if (hc) outCells[`0,${c}`] = JSON.parse(JSON.stringify(hc));
+        }
+      }
+      slice.forEach((srcR, idx) => {
+        const dstR = hasHeader ? idx + 1 : idx;
+        for (let c = 0; c <= maxC; c++) {
+          const cell = srcCells[`${srcR},${c}`];
+          if (cell) outCells[`${dstR},${c}`] = JSON.parse(JSON.stringify(cell));
+        }
+      });
+
+      sheets.push({
+        name: shName,
+        rows: Math.max(30, slice.length + (hasHeader ? 6 : 5)),
+        cols: Math.max(10, maxC + 3),
+        cells: outCells,
+        merges: [],
+        colWidths: { ...(src.colWidths || {}) },
+        rowHeights: hasHeader ? { "0": Number(src.rowHeights?.["0"] || 28) } : {},
+        freeze: hasHeader ? { row: 1, col: 0 } : { row: 0, col: 0 },
+        freezeRow: hasHeader ? 1 : 0,
+        repeatHeaderRows: hasHeader ? 1 : 0,
+      });
+    }
+
+    this.activeSheetIdx = firstNewIdx;
+    this.sel = { r1: 0, c1: 0, r2: Math.min(rowsPerPage, dataRows.length), c2: Math.max(0, maxC) };
+    this.renderSheetTabs?.();
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已将 ${dataRows.length} 行拆分为 ${pageCount} 张分页子表`, "ok");
+    return { ok: true, pageCount, sheetNames: createdNames, totalRows: dataRows.length };
+  }
+
+  /** 打开「长表按固定条数一键拆分为多张分页子表」弹窗 */
+  _openChunkSheetModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetChunkPagesModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetChunkPagesModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>长表按固定条数分页拆分为多张子表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="scpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>每张子表行数</span>
+              <input id="scpRows" type="number" min="1" max="5000" class="input-sm mono" value="20" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>子表名称前缀</span>
+              <input id="scpPrefix" class="input-sm" value="${esc((this.sheet.name || "Sheet") + "_第")}" />
+            </label>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="scpHdr" checked /> 每张子表自动继承首行表头、样式与列宽
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="scpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="scpRun">立即拆分</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#scpClose").onclick = close;
+    mask.querySelector("#scpCancel").onclick = close;
+    mask.querySelector("#scpRun").onclick = () => {
+      const res = this._chunkSheetIntoPages({
+        rowsPerPage: Number(mask.querySelector("#scpRows").value),
+        namePrefix: mask.querySelector("#scpPrefix").value,
+        hasHeader: mask.querySelector("#scpHdr").checked,
       });
       if (res.ok) close();
     };

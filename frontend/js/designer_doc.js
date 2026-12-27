@@ -19467,6 +19467,8 @@ export class DocDesigner {
       { id: "insert_interface_table", label: "一键插入「系统接口清单 / 工业通信测点协议规范表」", kbd: "", kw: "接口 api 测点 协议 通信 集成 规范表 interface scada signal", run: () => this._openInterfaceSpecModal() },
       { id: "dedup_paragraphs", label: "全文重复正文段落核查标亮与一键去重清理", kbd: "", kw: "去重 重复 段落 清理 核查 标亮 deduplicate duplicate paragraphs", run: () => this._openDedupParagraphsModal() },
       { id: "insert_rca_table", label: "一键插入「故障复盘 / 5-Why 根因分析与改进措施表」", kbd: "", kw: "故障 复盘 根因 5why rca postmortem 事故 改进 措施表", run: () => this._openRcaPostmortemModal() },
+      { id: "chapter_stats_report", label: "文档章节篇幅结构统计与平衡体检表 (字数/图表占比)", kbd: "", kw: "章节 篇幅 字数 统计 平衡 结构 体检 占比 chapter stats", run: () => this._openChapterStatsModal() },
+      { id: "insert_change_req_tbl", label: "一键插入「工程 / 需求变更申请与影响评估记录表 (ECN/CR)」", kbd: "", kw: "变更 变更单 ecn cr 影响评估 审批 记录表 change request", run: () => this._openChangeRequestModal() },
       { id: "insert_signoff", label: "文末插入标准编制/校核/审核/批准签审表", kbd: "", kw: "签审 审批 签字 编制 校核 审核 批准", run: () => this._insertApprovalSignOffTable() },
       { id: "insert_refs_sec", label: "文末插入标准「引用标准与参考文献」编号模块", kbd: "", kw: "参考文献 引用 标准 规范 gb dl references standards", run: () => this._openInsertRefsModal() },
       { id: "clean_dup_punct", label: "全文净化重复标点与中文句末错用英文句号/逗号", kbd: "", kw: "标点 重复 净化 句号 逗号 校对 punctuation", run: () => this._cleanDuplicatePunctuation() },
@@ -26533,6 +26535,337 @@ export class DocDesigner {
     mask.querySelector("#drcCancel").onclick = close;
     mask.querySelector("#drcRun").onclick = () => {
       const res = this._insertRcaPostmortemTable({ preset: mask.querySelector("#drcPreset").value });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 按指定标题层级统计各章段落数、表格数、图表数、净字数与篇幅占比
+   * @param {1|2} level
+   */
+  _computeChapterStats(level = 1) {
+    const { groups } = this._splitDocumentIntoChapterGroups(level);
+    const countChars = (str) => String(str || "").replace(/\s+/g, "").length;
+    const rows = groups.map((g, idx) => {
+      let paraCount = 0;
+      let tableCount = 0;
+      let mediaCount = 0;
+      let charCount = 0;
+      g.blocks.forEach((b) => {
+        if (!b) return;
+        if (b.type === "paragraph" || b.type === "callout") {
+          paraCount += 1;
+          charCount += countChars(b.text);
+        } else if (b.type === "heading") {
+          charCount += countChars(b.text);
+        } else if (b.type === "table") {
+          tableCount += 1;
+          const cells = b.staticGrid?.cells || {};
+          Object.values(cells).forEach((c) => { charCount += countChars(c?.display ?? c?.value); });
+        } else if (["image", "chart", "shape", "barcode", "kpi"].includes(b.type)) {
+          mediaCount += 1;
+        }
+      });
+      return { seq: idx + 1, title: g.title, paraCount, tableCount, mediaCount, charCount };
+    });
+    const totalChars = rows.reduce((s, r) => s + r.charCount, 0);
+    rows.forEach((r) => {
+      const share = totalChars > 0 ? (r.charCount / totalChars) * 100 : 0;
+      r.sharePct = Number(share.toFixed(1));
+      r.balance = (rows.length >= 3 && share > 45) ? "偏重" : (share < 5 ? "偏短" : "均衡");
+    });
+    return {
+      rows,
+      totals: {
+        paraCount: rows.reduce((s, r) => s + r.paraCount, 0),
+        tableCount: rows.reduce((s, r) => s + r.tableCount, 0),
+        mediaCount: rows.reduce((s, r) => s + r.mediaCount, 0),
+        charCount: totalChars,
+      },
+    };
+  }
+
+  /**
+   * 借鉴 Word 长报告篇幅审查：按章节层级生成「文档章节篇幅结构统计表」并插入文档
+   * @param {{level?:1|2, title?:string}} opts
+   */
+  _insertChapterStatsTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const level = Number(opts.level) === 2 ? 2 : 1;
+    const stats = this._computeChapterStats(level);
+    if (!stats.rows.length) {
+      showToast(`当前文档未检测到 H${level} 章节标题`, "info");
+      return { ok: false, chapterCount: 0 };
+    }
+    const title = String(opts.title || `文档 H${level} 章节篇幅结构统计表`).trim() || "文档章节篇幅结构统计表";
+    const hdrs = ["序", "章节标题", "段落", "表格", "图表", "净字数", "占比(%)", "平衡度"];
+    const cells = {};
+    hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = {
+        display: h,
+        style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true },
+      };
+    });
+    stats.rows.forEach((rObj, idx) => {
+      const r = idx + 1;
+      const baseBg = idx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      const vals = [String(rObj.seq), rObj.title, String(rObj.paraCount), String(rObj.tableCount), String(rObj.mediaCount), String(rObj.charCount), `${rObj.sharePct.toFixed(1)}%`, rObj.balance];
+      vals.forEach((v, c) => {
+        let bg = baseBg;
+        let color = "#0F172A";
+        let bold = false;
+        if (c === 7) {
+          if (v === "偏重") { bg = "#FEF3C7"; color = "#92400E"; bold = true; }
+          else if (v === "偏短") { bg = "#FEE2E2"; color = "#991B1B"; bold = true; }
+          else { bg = "#DCFCE7"; color = "#166534"; bold = true; }
+        }
+        const align = c === 1 ? "left" : (c >= 2 && c <= 6 ? "right" : "center");
+        cells[`${r},${c}`] = { display: v, style: { align, bg, color, bold, border: true } };
+      });
+    });
+    const totR = stats.rows.length + 1;
+    const totVals = ["合计", `共 ${stats.rows.length} 个章节`, String(stats.totals.paraCount), String(stats.totals.tableCount), String(stats.totals.mediaCount), String(stats.totals.charCount), "100.0%", "—"];
+    totVals.forEach((v, c) => {
+      const align = c === 1 ? "left" : (c >= 2 && c <= 6 ? "right" : "center");
+      cells[`${totR},${c}`] = { display: v, style: { bold: true, align, bg: "#EFF6FF", color: "#0F172A", border: true } };
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_cst_h_${ts}`, type: "heading", level: 2, text: title };
+    const tBlk = {
+      id: `b_cst_t_${ts}`,
+      type: "table",
+      title,
+      caption: title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: stats.rows.length + 2,
+      staticGrid: {
+        rows: stats.rows.length + 2,
+        cols: 8,
+        colWidths: { "0": 38, "1": 196, "2": 48, "3": 48, "4": 48, "5": 66, "6": 66, "7": 62 },
+        cells,
+      },
+    };
+    this._pushUndo?.(`插入「${title}」`);
+    blks.push(hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已生成并插入「${title}」（共 ${stats.rows.length} 章，${stats.totals.charCount} 字）`, "ok");
+    return { ok: true, tableId: tBlk.id, chapterCount: stats.rows.length, totalChars: stats.totals.charCount };
+  }
+
+  /** 打开「文档章节篇幅结构统计与平衡体检」弹窗 */
+  _openChapterStatsModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docChapStatsModal");
+    if (old) old.remove();
+    let level = 1;
+    const mask = document.createElement("div");
+    mask.id = "docChapStatsModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:560px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>文档章节篇幅结构统计与平衡体检</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <select id="dcsLevel" class="input-sm" style="width:180px;">
+              <option value="1" selected>按一级章 (H1) 统计</option>
+              <option value="2">按二级节 (H2) 统计</option>
+            </select>
+            <span class="mono" id="dcsSummary" style="color:var(--text-muted);">—</span>
+          </div>
+          <div style="max-height:280px;overflow:auto;border:1px solid var(--border-subtle);border-radius:4px;">
+            <table class="data-table" style="width:100%;font-size:12px;">
+              <thead>
+                <tr>
+                  <th style="width:36px;text-align:center;">序</th>
+                  <th>章节标题</th>
+                  <th style="width:48px;text-align:right;">段</th>
+                  <th style="width:48px;text-align:right;">表/图</th>
+                  <th style="width:62px;text-align:right;">字数</th>
+                  <th style="width:56px;text-align:right;">占比</th>
+                  <th style="width:56px;text-align:center;">平衡</th>
+                </tr>
+              </thead>
+              <tbody id="dcsBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dcsCancel">关闭</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dcsInsert">插入统计表至文末</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const renderTable = () => {
+      const st = this._computeChapterStats(level);
+      mask.querySelector("#dcsSummary").textContent = `${st.rows.length} 章 · ${st.totals.charCount} 字`;
+      const tbody = mask.querySelector("#dcsBody");
+      if (!st.rows.length) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:12px;">—</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = st.rows.map((r) => `
+        <tr>
+          <td class="mono" style="text-align:center;vertical-align:middle;">${r.seq}</td>
+          <td style="vertical-align:middle;">${esc(r.title)}</td>
+          <td class="mono" style="text-align:right;vertical-align:middle;">${r.paraCount}</td>
+          <td class="mono" style="text-align:right;vertical-align:middle;">${r.tableCount}/${r.mediaCount}</td>
+          <td class="mono" style="text-align:right;vertical-align:middle;">${r.charCount}</td>
+          <td class="mono" style="text-align:right;vertical-align:middle;">${r.sharePct.toFixed(1)}%</td>
+          <td style="text-align:center;vertical-align:middle;">${esc(r.balance)}</td>
+        </tr>`).join("");
+    };
+    renderTable();
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcsClose").onclick = close;
+    mask.querySelector("#dcsCancel").onclick = close;
+    mask.querySelector("#dcsLevel").onchange = (e) => { level = Number(e.target.value) === 2 ? 2 : 1; renderTable(); };
+    mask.querySelector("#dcsInsert").onclick = () => {
+      const res = this._insertChapterStatsTable({ level });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 工程变更与版本控制规范：一键插入「工程 / 需求变更申请与影响评估记录表 (ECN / CR)」
+   * @param {{preset?:"software_cr"|"eng_ecn"|"ops_policy"}} opts
+   */
+  _insertChangeRequestTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const preset = ["software_cr", "eng_ecn", "ops_policy"].includes(opts.preset) ? opts.preset : "software_cr";
+
+    const presets = {
+      software_cr: {
+        title: "软件需求与版本变更申请及影响评估表 (CR)",
+        hdrs: ["变更号", "变更主题", "变更原因", "工期/成本影响", "提出人", "审批状态"],
+        colWidths: { "0": 68, "1": 134, "2": 146, "3": 116, "4": 68, "5": 74 },
+        rows: [
+          ["CR-001", "导出增加水印角度参数", "满足密级文档防泄密要求", "+1 人日 / 无额外费用", "安全组", "已批准"],
+          ["CR-002", "大屏新增 4K 自适应缩放", "指挥中心更换 4K 拼接墙", "+2 人日 / 含回归测试", "项目办", "已批准"],
+          ["CR-003", "报表新增月度自动归档", "简化人工月底备份流程", "+3 人日 / 延期 2 天", "业务部", "评审中"],
+        ],
+      },
+      eng_ecn: {
+        title: "工程设计与设备变更通知评估表 (ECN)",
+        hdrs: ["ECN编号", "变更对象", "技术变更内容", "造价/工期影响", "提出单位", "审批结论"],
+        colWidths: { "0": 68, "1": 124, "2": 156, "3": 116, "4": 68, "5": 74 },
+        rows: [
+          ["ECN-101", "2# 箱变电缆终端", "由冷缩式升级为防潮全屏蔽终端", "+3.2 万元 / 不影响关键路径", "设计院", "已批准"],
+          ["ECN-102", "储能舱温控策略", "新增液冷双循环冗余切机阀组", "+8.5 万元 / 工期 +3 天", "总包方", "评审中"],
+          ["ECN-103", "室外光缆敷设路径", "避让雨水沟改走北侧综合管廊", "-0.6 万元 / 节省 1 天", "施工方", "已批准"],
+        ],
+      },
+      ops_policy: {
+        title: "运行策略与保护定值变更审批记录表",
+        hdrs: ["单号", "设备/策略项", "原定值 → 新定值", "运行安全影响评估", "申请人", "执行状态"],
+        colWidths: { "0": 66, "1": 124, "2": 156, "3": 118, "4": 68, "5": 74 },
+        rows: [
+          ["CHG-01", "削峰填谷放电窗口", "18:00-21:00 → 17:30-21:30", "峰谷套利提升 6%，SOC 下限保持 15%", "调度值", "已执行"],
+          ["CHG-02", "主变油温预警阈值", "85℃ → 80℃", "提前 10 分钟预警，无误动风险", "运检班", "已批准"],
+          ["CHG-03", "无功补偿目标功率因数", "0.95 → 0.98", "降低线损，需联动核查电容投切频次", "方式专责", "评审中"],
+        ],
+      },
+    };
+    const tpl = presets[preset] || presets.software_cr;
+    const statusBadge = (s) => {
+      if (s === "已批准" || s === "已执行") return { bg: "#DCFCE7", color: "#166534", bold: true };
+      if (s === "评审中") return { bg: "#FEF3C7", color: "#92400E", bold: true };
+      return null;
+    };
+
+    const cells = {};
+    tpl.hdrs.forEach((h, c) => {
+      cells[`0,${c}`] = { display: h, style: { bold: true, align: "center", bg: "#1E3A5F", color: "#FFFFFF", border: true } };
+    });
+    tpl.rows.forEach((row, rIdx) => {
+      const r = rIdx + 1;
+      const baseBg = rIdx % 2 === 1 ? "#F8FAFC" : "#FFFFFF";
+      row.forEach((val, c) => {
+        const badge = c === 5 ? statusBadge(val) : null;
+        const align = c === 0 || c === 4 || c === 5 ? "center" : "left";
+        cells[`${r},${c}`] = {
+          display: val,
+          style: { align, bg: badge ? badge.bg : baseBg, color: badge ? badge.color : "#0F172A", bold: Boolean(badge?.bold), border: true },
+        };
+      });
+    });
+
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_cr_h_${ts}`, type: "heading", level: 2, text: tpl.title };
+    const tBlk = {
+      id: `b_cr_t_${ts}`,
+      type: "table",
+      title: tpl.title,
+      caption: tpl.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: tpl.hdrs,
+      maxRows: tpl.rows.length + 1,
+      staticGrid: {
+        rows: tpl.rows.length + 1,
+        cols: tpl.hdrs.length,
+        colWidths: tpl.colWidths,
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${tpl.title}」`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${tpl.title}」`, "ok");
+    return { ok: true, tableId: tBlk.id, preset, rowCount: tpl.rows.length };
+  }
+
+  /** 打开「一键插入工程 / 需求变更申请与影响评估记录表」弹窗 */
+  _openChangeRequestModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docCrModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docCrModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入变更申请与影响评估记录表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dcrClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>变更记录模板</span>
+            <select id="dcrPreset" class="input-sm">
+              <option value="software_cr" selected>软件需求与版本变更申请及影响评估表 (CR)</option>
+              <option value="eng_ecn">工程设计与设备变更通知评估表 (ECN)</option>
+              <option value="ops_policy">运行策略与保护定值变更审批记录表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dcrCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dcrRun">插入变更表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dcrClose").onclick = close;
+    mask.querySelector("#dcrCancel").onclick = close;
+    mask.querySelector("#dcrRun").onclick = () => {
+      const res = this._insertChangeRequestTable({ preset: mask.querySelector("#dcrPreset").value });
       if (res.ok) close();
     };
   }

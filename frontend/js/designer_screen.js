@@ -5659,6 +5659,8 @@ export class ScreenDesigner {
       { id: "gen_alarm_ticker", label: "一键生成大屏「实时告警滚动播报横幅 / 公告条」", kbd: "", kw: "告警 公告 横幅 滚动 播报 消警 指示灯 alarm ticker banner", run: () => this.openAlarmTickerModal() },
       { id: "batch_rename_widgets", label: "组件对象批量重命名与自然序编号器 (清副本/加前缀)", kbd: "", kw: "重命名 批量 编号 前缀 后缀 副本 名称 rename widgets", run: () => this.openBatchRenameModal() },
       { id: "gen_time_range_bar", label: "一键生成「时间窗口快捷切换按钮条」 (今日/近7天/本月)", kbd: "", kw: "时间 切换 按钮条 粒度 今日 近7天 本月 time range switcher", run: () => this.openTimeRangeBarModal() },
+      { id: "cleanup_screen_unused", label: "大屏冗余与孤立资源大扫除 (空容器/隐藏项/孤立变量)", kbd: "", kw: "清理 瘦身 空容器 隐藏 孤立 变量 冗余 cleanup unused", run: () => this.openCleanupScreenModal() },
+      { id: "gen_control_panel", label: "一键生成工业组态「设备启停 / 模式切换操作面板」", kbd: "", kw: "启停 控制 面板 开关 模式 按钮 组态 control panel scada", run: () => this.openControlPanelModal() },
       { id: "recolor", label: "全大屏配色盘扫描与主色批量换肤", kbd: "", kw: "颜色 配色 换肤 替换 color", run: () => this.openBatchRecolorModal() },
       { id: "card_chrome", label: "组件卡片外观皮肤令牌一键统一 (圆角/边框/投影)", kbd: "", kw: "卡片 圆角 阴影 玻璃 皮肤 边框 chrome card", run: () => this.openCardChromeModal() },
       { id: "replace_url_prefix", label: "跨子页批量替换图片 / 视频 / 外链 URL 前缀", kbd: "", kw: "路径 网址 前缀 迁移 图片 视频 url prefix", run: () => this.openBatchReplaceUrlModal() },
@@ -12882,6 +12884,380 @@ export class ScreenDesigner {
         theme: mask.querySelector("#btrTheme").value,
         dock: mask.querySelector("#btrDock").value,
         varName: mask.querySelector("#btrVar").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 扫描当前子页或全大屏的 4 类冗余/孤立对象（空容器、隐藏组件、单组件孤立编组、未引用孤立变量）
+   * @param {"current_page"|"all_pages"} scope
+   */
+  scanScreenUnused(scope = "all_pages") {
+    const cfg = this.dashboard?.config || {};
+    const allPages = this.pages || [];
+    const targetPages = scope === "current_page"
+      ? [allPages[this.activePageIdx]].filter(Boolean)
+      : allPages;
+    const containerTypes = new Set(["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter"]);
+    let emptyContainers = 0;
+    let hiddenWidgets = 0;
+    let orphanGroups = 0;
+
+    targetPages.forEach((pg) => {
+      const ws = pg.widgets || [];
+      const parentHasChild = new Set(ws.map((w) => w.parentId).filter(Boolean));
+      const grpCounts = new Map();
+      ws.forEach((w) => {
+        if (w.groupId) grpCounts.set(w.groupId, (grpCounts.get(w.groupId) || 0) + 1);
+      });
+      ws.forEach((w) => {
+        if (containerTypes.has(w.type) && !parentHasChild.has(w.id)) emptyContainers += 1;
+        if (w.visible === false) hiddenWidgets += 1;
+        if (w.groupId && grpCounts.get(w.groupId) === 1) orphanGroups += 1;
+      });
+    });
+
+    const allWidgetsBlob = JSON.stringify(allPages.flatMap((p) => p.widgets || []));
+    const vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    const unusedVars = vars.filter((v) => v && v.name && !allWidgetsBlob.includes(String(v.name))).length;
+    return { emptyContainers, hiddenWidgets, orphanGroups, unusedVars };
+  }
+
+  /**
+   * 借鉴 Qt Creator 工程瘦身：按勾选类别一键清理空容器、隐藏废弃组件、孤立单组件编组及未引用内存变量（单步撤销）
+   * @param {{scope?:"current_page"|"all_pages", removeEmptyContainers?:boolean, removeHidden?:boolean, cleanOrphanGroups?:boolean, removeUnusedVars?:boolean}} opts
+   */
+  cleanupScreenUnused(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, removedTotal: 0 };
+    const scope = opts.scope === "current_page" ? "current_page" : "all_pages";
+    const removeEmptyContainers = opts.removeEmptyContainers !== false;
+    const removeHidden = Boolean(opts.removeHidden);
+    const cleanOrphanGroups = opts.cleanOrphanGroups !== false;
+    const removeUnusedVars = opts.removeUnusedVars !== false;
+
+    const allPages = this.pages || [];
+    const targetPages = scope === "current_page"
+      ? [allPages[this.activePageIdx]].filter(Boolean)
+      : allPages;
+    const containerTypes = new Set(["ctrl_group_box", "ctrl_tab_container", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter"]);
+
+    const stats = { emptyContainers: 0, hiddenWidgets: 0, orphanGroups: 0, unusedVars: 0 };
+    this.snapshot("大屏冗余与孤立资源大扫除");
+
+    targetPages.forEach((pg) => {
+      let ws = [...(pg.widgets || [])];
+      if (removeHidden) {
+        const before = ws.length;
+        ws = ws.filter((w) => w.visible !== false);
+        stats.hiddenWidgets += before - ws.length;
+      }
+      if (removeEmptyContainers) {
+        const parentHasChild = new Set(ws.map((w) => w.parentId).filter(Boolean));
+        const before = ws.length;
+        ws = ws.filter((w) => !(containerTypes.has(w.type) && !parentHasChild.has(w.id)));
+        stats.emptyContainers += before - ws.length;
+      }
+      if (cleanOrphanGroups) {
+        const grpCounts = new Map();
+        ws.forEach((w) => {
+          if (w.groupId) grpCounts.set(w.groupId, (grpCounts.get(w.groupId) || 0) + 1);
+        });
+        ws.forEach((w) => {
+          if (w.groupId && grpCounts.get(w.groupId) === 1) {
+            delete w.groupId;
+            stats.orphanGroups += 1;
+          }
+        });
+      }
+      pg.widgets = ws;
+    });
+
+    if (removeUnusedVars && Array.isArray(cfg.vars)) {
+      const allWidgetsBlob = JSON.stringify(allPages.flatMap((p) => p.widgets || []));
+      const before = cfg.vars.length;
+      cfg.vars = cfg.vars.filter((v) => v && v.name && allWidgetsBlob.includes(String(v.name)));
+      stats.unusedVars = before - cfg.vars.length;
+    }
+
+    const removedTotal = stats.emptyContainers + stats.hiddenWidgets + stats.orphanGroups + stats.unusedVars;
+    if (this.selectedId && !(this.widgets || []).some((w) => w.id === this.selectedId)) {
+      this.selectedId = null;
+    }
+    this.multiSelected.clear();
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(removedTotal > 0 ? `已清理 ${removedTotal} 项冗余/孤立对象` : "未发现需清理的冗余项", removedTotal > 0 ? "ok" : "info");
+    return { ok: true, removedTotal, ...stats };
+  }
+
+  /** 打开「大屏冗余与孤立资源大扫除」弹窗（高危清理经二次显式确认，默认聚焦取消） */
+  openCleanupScreenModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biCleanupModal");
+    if (old) old.remove();
+    let scope = "all_pages";
+    const mask = document.createElement("div");
+    mask.id = "biCleanupModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:450px;max-width:95vw;">
+        <div class="modal-head">
+          <h3>大屏冗余与孤立资源大扫除</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bclClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>扫描范围</span>
+            <select id="bclScope" class="input-sm">
+              <option value="all_pages" selected>全大屏所有子页</option>
+              <option value="current_page">仅当前子页</option>
+            </select>
+          </label>
+          <table class="data-table" style="width:100%;font-size:12px;">
+            <thead>
+              <tr>
+                <th style="width:36px;text-align:center;">选</th>
+                <th>清理项</th>
+                <th style="width:74px;text-align:center;">检出数</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style="text-align:center;vertical-align:middle;"><input type="checkbox" id="bclEmpty" checked /></td>
+                <td style="vertical-align:middle;">无子组件的空容器 (GroupBox / Panel / Tab)</td>
+                <td class="mono" style="text-align:center;vertical-align:middle;" id="bclCntEmpty">0</td>
+              </tr>
+              <tr>
+                <td style="text-align:center;vertical-align:middle;"><input type="checkbox" id="bclOrphanGrp" checked /></td>
+                <td style="vertical-align:middle;">仅剩单个组件的无效编组标识 (groupId)</td>
+                <td class="mono" style="text-align:center;vertical-align:middle;" id="bclCntGrp">0</td>
+              </tr>
+              <tr>
+                <td style="text-align:center;vertical-align:middle;"><input type="checkbox" id="bclUnusedVar" checked /></td>
+                <td style="vertical-align:middle;">未被任何组件/事件引用的孤立内存变量</td>
+                <td class="mono" style="text-align:center;vertical-align:middle;" id="bclCntVar">0</td>
+              </tr>
+              <tr>
+                <td style="text-align:center;vertical-align:middle;"><input type="checkbox" id="bclHidden" /></td>
+                <td style="vertical-align:middle;">已设为隐藏的废弃组件 (visible = false)</td>
+                <td class="mono" style="text-align:center;vertical-align:middle;" id="bclCntHid">0</td>
+              </tr>
+            </tbody>
+          </table>
+          <div id="bclConfirmBox" style="display:none;padding:8px 10px;border:1px solid #FCA5A5;background:#FEF2F2;color:#991B1B;border-radius:4px;">
+            <div style="font-weight:600;margin-bottom:6px;">确认执行批量清理操作？（支持 Ctrl+Z 撤销）</div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              <button type="button" class="btn btn-xs" id="bclConfirmCancel">取消</button>
+              <button type="button" class="btn btn-xs btn-danger" id="bclConfirmOk">确认清理</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot" id="bclFoot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bclCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bclRun">执行清理</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const refreshCounts = () => {
+      const s = this.scanScreenUnused(scope);
+      mask.querySelector("#bclCntEmpty").textContent = String(s.emptyContainers);
+      mask.querySelector("#bclCntGrp").textContent = String(s.orphanGroups);
+      mask.querySelector("#bclCntVar").textContent = String(s.unusedVars);
+      mask.querySelector("#bclCntHid").textContent = String(s.hiddenWidgets);
+    };
+    refreshCounts();
+    const close = () => mask.remove();
+    const cfmBox = mask.querySelector("#bclConfirmBox");
+    const footEl = mask.querySelector("#bclFoot");
+    mask.querySelector("#bclScope").onchange = (e) => { scope = e.target.value; refreshCounts(); };
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bclClose").onclick = close;
+    mask.querySelector("#bclCancel").onclick = close;
+    mask.querySelector("#bclConfirmCancel").onclick = () => { cfmBox.style.display = "none"; footEl.style.display = "flex"; };
+    mask.querySelector("#bclRun").onclick = () => {
+      cfmBox.style.display = "block";
+      footEl.style.display = "none";
+      mask.querySelector("#bclConfirmCancel")?.focus();
+    };
+    mask.querySelector("#bclConfirmOk").onclick = () => {
+      const res = this.cleanupScreenUnused({
+        scope,
+        removeEmptyContainers: mask.querySelector("#bclEmpty").checked,
+        cleanOrphanGroups: mask.querySelector("#bclOrphanGrp").checked,
+        removeUnusedVars: mask.querySelector("#bclUnusedVar").checked,
+        removeHidden: mask.querySelector("#bclHidden").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Qt QGroupBox + 工业 SCADA 远控台：一键生成「设备启停 / 模式切换操作面板」并自动绑定内存变量联动
+   * @param {{deviceName?:string, varPrefix?:string, theme?:"dark"|"light"}} opts
+   */
+  generateControlActionPanel(opts = {}) {
+    const cfg = this.dashboard?.config;
+    if (!cfg) return { ok: false, widgetIds: [] };
+    const deviceName = String(opts.deviceName || "1# 储能变流器 (PCS)").trim() || "设备控制面板";
+    const varPrefix = String(opts.varPrefix || "pcs1").trim().replace(/[^\w]/g, "_") || "dev1";
+    const isLight = opts.theme === "light";
+
+    const ts = Date.now().toString(36);
+    const grpId = `w_ctl_grp_${ts}`;
+    const maxZ = Math.max(20, ...(this.widgets || []).map((w) => Number(w.zIndex || 1)));
+
+    const vMode = `${varPrefix}_mode`;
+    const vEnable = `${varPrefix}_enable`;
+    const vCmd = `${varPrefix}_cmd`;
+
+    this.snapshot(`生成「${deviceName}」启停操作面板`);
+    cfg.vars = Array.isArray(cfg.vars) ? cfg.vars : [];
+    const ensureVar = (name, label, type, defaultValue) => {
+      if (!cfg.vars.some((v) => v && v.name === name)) {
+        cfg.vars.push({ name, label, type, defaultValue, scope: "global" });
+      }
+    };
+    ensureVar(vMode, `${deviceName}运行模式`, "string", "自动");
+    ensureVar(vEnable, `${deviceName}远控使能`, "boolean", true);
+    ensureVar(vCmd, `${deviceName}控制指令`, "string", "ready");
+
+    const grpW = {
+      id: grpId,
+      type: "ctrl_group_box",
+      title: `${deviceName} · 远控面板`,
+      x: 40,
+      y: 120,
+      w: 364,
+      h: 176,
+      zIndex: maxZ + 1,
+      style: {
+        cardBg: isLight ? "#FFFFFF" : "rgba(15, 23, 42, 0.90)",
+        borderColor: isLight ? "#CBD5E1" : "#334155",
+        borderWidth: 1,
+        borderRadius: 8,
+        color: isLight ? "#0F172A" : "#E2E8F0",
+      },
+    };
+    const ledW = {
+      id: `w_ctl_led_${ts}`,
+      type: "ctrl_led",
+      title: "运行指示灯",
+      parentId: grpId,
+      x: 14,
+      y: 44,
+      w: 112,
+      h: 28,
+      zIndex: maxZ + 3,
+      props: { label: "就绪 / 在线", onColor: "#22C55E", state: true },
+      style: { transparent: true, fontSize: 12, color: isLight ? "#0F172A" : "#E2E8F0" },
+    };
+    const swW = {
+      id: `w_ctl_sw_${ts}`,
+      type: "ctrl_switch",
+      title: "远控使能",
+      parentId: grpId,
+      x: 190,
+      y: 44,
+      w: 158,
+      h: 28,
+      zIndex: maxZ + 3,
+      props: { label: "远控使能", bindVar: vEnable, checked: true },
+      style: { transparent: true, fontSize: 12, color: isLight ? "#0F172A" : "#E2E8F0" },
+    };
+    const selW = {
+      id: `w_ctl_sel_${ts}`,
+      type: "ctrl_select",
+      title: "运行模式",
+      parentId: grpId,
+      x: 14,
+      y: 82,
+      w: 336,
+      h: 32,
+      zIndex: maxZ + 3,
+      props: { label: "运行模式", bindVar: vMode, options: ["自动", "手动", "检修"] },
+      style: { fontSize: 12 },
+    };
+    const mkBtn = (key, label, x, variant, cmdVal, bg) => ({
+      id: `w_ctl_${key}_${ts}`,
+      type: "ctrl_button",
+      title: `${deviceName}-${label}`,
+      parentId: grpId,
+      x,
+      y: 126,
+      w: 104,
+      h: 34,
+      zIndex: maxZ + 4,
+      props: { label, variant },
+      events: [{ on: "click", action: "set_var", varName: vCmd, value: cmdVal }],
+      style: { borderRadius: 5, fontSize: 12, cardBg: bg, color: "#FFFFFF" },
+    });
+    const bStart = mkBtn("start", "▶ 启动", 14, "primary", "start", "#16A34A");
+    const bStop = mkBtn("stop", "■ 停止", 130, "danger", "stop", "#DC2626");
+    const bReset = mkBtn("reset", "↺ 复位", 246, "secondary", "reset", "#334155");
+
+    const created = [grpW, ledW, swW, selW, bStart, bStop, bReset];
+    const pg = this.pages[this.activePageIdx];
+    pg.widgets = [...(pg.widgets || []), ...created];
+    this.multiSelected.clear();
+    this.selectedId = grpId;
+    this.renderCanvas?.();
+    this.renderLayers?.();
+    this.renderInspector?.();
+    showToast(`已生成「${deviceName}」远控面板（自动绑定 3 个控制变量）`, "ok");
+    return { ok: true, groupId: grpId, widgetIds: created.map((w) => w.id), varNames: [vMode, vEnable, vCmd] };
+  }
+
+  /** 打开「一键生成设备启停 / 模式切换操作面板」弹窗 */
+  openControlPanelModal() {
+    if (!this.dashboard?.config) return;
+    const old = document.getElementById("biCtrlPanelModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "biCtrlPanelModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>生成设备启停 / 模式切换操作面板</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="bcpClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>设备名称</span>
+            <input id="bcpName" class="input-sm" value="1# 储能变流器 (PCS)" />
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>变量前缀</span>
+              <input id="bcpPrefix" class="input-sm mono" value="pcs1" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>面板风格</span>
+              <select id="bcpTheme" class="input-sm">
+                <option value="dark" selected>工业深色面板</option>
+                <option value="light">浅色商务面板</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="bcpCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="bcpRun">生成操作面板</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#bcpClose").onclick = close;
+    mask.querySelector("#bcpCancel").onclick = close;
+    mask.querySelector("#bcpRun").onclick = () => {
+      const res = this.generateControlActionPanel({
+        deviceName: mask.querySelector("#bcpName").value,
+        varPrefix: mask.querySelector("#bcpPrefix").value,
+        theme: mask.querySelector("#bcpTheme").value,
       });
       if (res.ok) close();
     };

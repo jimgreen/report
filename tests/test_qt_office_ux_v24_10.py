@@ -12145,6 +12145,263 @@ console.log("ROUND54_NODE_PASS");
     assert "信息系统线上故障复盘与改进措施表" in html_s and "平台 SRE" in html_s
 
 
+def test_round55_qt_cleanup_ctrlpanel_sheet_ema_chunk_and_doc_chapstats_ecn_e2e():
+    """第 55 轮：Qt 冗余资源清理与设备启停面板 + Excel 指数平滑 EMA 与长表分页拆分 + Word 章节篇幅体检与变更评估表端到端及导出验证"""
+    import io
+    import subprocess
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 大屏冗余与孤立资源大扫除 + 工业组态设备启停/模式切换操作面板
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 55,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    vars: [
+      { name: "used_v", type: "string", defaultValue: "ok" },
+      { name: "orphan_v", type: "string", defaultValue: "" },
+    ],
+    pages: [{
+      name: "主控页",
+      widgets: [
+        { id: "empty_box", type: "ctrl_group_box", title: "空容器", x: 10, y: 10, w: 200, h: 120 },
+        { id: "hid_w", type: "text", title: "隐藏废弃", x: 20, y: 20, w: 100, h: 30, visible: false },
+        { id: "ok_w", type: "ctrl_button", title: "有效按钮", groupId: "lonely_grp", x: 50, y: 50, w: 90, h: 32, events: [{ on: "click", action: "set_var", varName: "used_v", value: "1" }] },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const scan = scr.scanScreenUnused("all_pages");
+assert.equal(scan.emptyContainers, 1);
+assert.equal(scan.hiddenWidgets, 1);
+assert.equal(scan.orphanGroups, 1);
+assert.equal(scan.unusedVars, 1);
+
+const cln = scr.cleanupScreenUnused({ scope: "all_pages", removeEmptyContainers: true, removeHidden: true, cleanOrphanGroups: true, removeUnusedVars: true });
+assert.equal(cln.ok, true);
+assert.equal(cln.removedTotal, 4);
+assert.equal(scr.widgets.length, 1);
+assert.equal(scr.widgets[0].id, "ok_w");
+assert.equal(scr.widgets[0].groupId, undefined);
+assert.deepEqual(scr.dashboard.config.vars.map((v) => v.name), ["used_v"]);
+
+const cp = scr.generateControlActionPanel({ deviceName: "2# 储能变流器", varPrefix: "pcs2", theme: "dark" });
+assert.equal(cp.ok, true);
+assert.equal(cp.widgetIds.length, 7); // 1 容器 + 6 控件
+assert.deepEqual(cp.varNames, ["pcs2_mode", "pcs2_enable", "pcs2_cmd"]);
+const kids = scr.widgets.filter((w) => w.parentId === cp.groupId);
+assert.equal(kids.length, 6);
+const startBtn = kids.find((w) => w.title.includes("启动"));
+assert.ok(startBtn && startBtn.events[0].varName === "pcs2_cmd" && startBtn.events[0].value === "start");
+
+// 2. Excel 指数平滑 EMA (α=0.5) 与误差 MAE + 长表按固定行数分页拆分为多张子表
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.renderSheetTabs = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 55,
+  config: {
+    sheets: [{
+      name: "负荷台账",
+      rows: 10, cols: 6,
+      colWidths: { "0": 80, "1": 110 },
+      cells: {
+        "0,0": { value: "期次" }, "0,1": { value: "实测负荷" },
+        "1,0": { value: "T1" }, "1,1": { value: 100 },
+        "2,0": { value: "T2" }, "2,1": { value: 120 },
+        "3,0": { value: "T3" }, "3,1": { value: 110 },
+        "4,0": { value: "T4" }, "4,1": { value: 130 },
+        "5,0": { value: "T5" }, "5,1": { value: 125 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 4, c2: 1 }; // 前 4 期测 EMA
+const em = rpt._addEmaSmoothColumn({ alpha: 0.5, decimals: 2, withErrorCol: true });
+assert.equal(em.ok, true);
+assert.equal(em.formulaCount, 4);
+assert.equal(rpt.sheet.cells["1,2"].value, "=B2");
+assert.equal(rpt.sheet.cells["2,2"].value, "=ROUND(0.5*B3+0.5*C2, 2)");
+assert.equal(rpt.sheet.cells["2,3"].value, "=ROUND(ABS(B3-C3), 2)");
+assert.equal(rpt.sheet.cells["5,3"].value, "=ROUND(AVERAGE(D2:D5), 2)");
+
+// 另建一张干净 5 行明细表测试按每页 2 行拆成 3 张分页子表
+rpt.report.config.sheets.push({
+  name: "设备明细",
+  rows: 8, cols: 4,
+  colWidths: { "0": 88, "1": 130 },
+  cells: {
+    "0,0": { value: "编号", style: { bold: true } }, "0,1": { value: "名称" },
+    "1,0": { value: "D01" }, "1,1": { value: "逆变器1" },
+    "2,0": { value: "D02" }, "2,1": { value: "逆变器2" },
+    "3,0": { value: "D03" }, "3,1": { value: "逆变器3" },
+    "4,0": { value: "D04" }, "4,1": { value: "逆变器4" },
+    "5,0": { value: "D05" }, "5,1": { value: "逆变器5" },
+  },
+});
+rpt.activeSheetIdx = 1;
+const ck = rpt._chunkSheetIntoPages({ rowsPerPage: 2, hasHeader: true, namePrefix: "设备明细_第" });
+assert.equal(ck.ok, true);
+assert.equal(ck.pageCount, 3);
+assert.deepEqual(ck.sheetNames, ["设备明细_第1页", "设备明细_第2页", "设备明细_第3页"]);
+const p3 = rpt.report.config.sheets.find((s) => s.name === "设备明细_第3页");
+assert.equal(p3.cells["0,0"].value, "编号");
+assert.equal(p3.cells["1,0"].value, "D05");
+assert.equal(p3.cells["2,0"], undefined);
+assert.equal(p3.repeatHeaderRows, 1);
+
+// 3. Word 章节篇幅结构统计与平衡体检表 + 工程/需求变更评估记录表 (ECN/CR)
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "第一章 总论" },
+    { id: "p1", type: "paragraph", text: "一".repeat(120) },
+    { id: "h2", type: "heading", level: 1, text: "第二章 方案设计" },
+    { id: "p2", type: "paragraph", text: "二".repeat(60) },
+    { id: "h3", type: "heading", level: 1, text: "第三章 附录" },
+    { id: "p3", type: "paragraph", text: "极短" },
+  ],
+};
+const cs = doc._insertChapterStatsTable({ level: 1 });
+assert.equal(cs.ok, true);
+assert.equal(cs.chapterCount, 3);
+const csTbl = doc.config.blocks.find((b) => b.id === cs.tableId);
+assert.equal(csTbl.staticGrid.rows, 5); // 表头 + 3章 + 合计
+assert.equal(csTbl.staticGrid.cols, 8);
+assert.equal(csTbl.staticGrid.cells["1,7"].display, "偏重"); // 125 / 199 > 45%
+assert.equal(csTbl.staticGrid.cells["3,7"].display, "偏短"); // 7 / 199 < 5%
+assert.equal(csTbl.staticGrid.cells["4,6"].display, "100.0%");
+
+const cr = doc._insertChangeRequestTable({ preset: "eng_ecn" });
+assert.equal(cr.ok, true);
+assert.equal(cr.rowCount, 3);
+const crTbl = doc.config.blocks.find((b) => b.id === cr.tableId);
+assert.equal(crTbl.staticGrid.rows, 4);
+assert.equal(crTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(crTbl.staticGrid.colWidths), false);
+assert.equal(crTbl.staticGrid.cells["1,5"].display, "已批准");
+assert.equal(crTbl.staticGrid.cells["1,5"].style.bg, "#DCFCE7");
+
+// 4. 三端命令面板均收录第 55 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("cleanup_screen_unused") && scrIds.includes("gen_control_panel"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("ema_smooth_col") && shIds.includes("chunk_sheet_pages"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("chapter_stats_report") && docIds.includes("insert_change_req_tbl"));
+
+console.log("ROUND55_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-55 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND55_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：指数平滑 EMA (α=0.5) 递推公式与末行 MAE 精确求值 (.xlsx 反读)
+    r_out = render_report({
+        "sheets": [{
+            "name": "指数平滑",
+            "rows": 6, "cols": 4,
+            "cells": {
+                "0,0": {"value": "期次"}, "0,1": {"value": "实测"}, "0,2": {"value": "指数平滑"}, "0,3": {"value": "绝对误差"},
+                "1,0": {"value": "T1"}, "1,1": {"value": 100}, "1,2": {"value": "=B2"}, "1,3": {"value": "=ROUND(ABS(B2-C2), 2)"},
+                "2,0": {"value": "T2"}, "2,1": {"value": 120}, "2,2": {"value": "=ROUND(0.5*B3+0.5*C2, 2)"}, "2,3": {"value": "=ROUND(ABS(B3-C3), 2)"},
+                "3,0": {"value": "T3"}, "3,1": {"value": 110}, "3,2": {"value": "=ROUND(0.5*B4+0.5*C3, 2)"}, "3,3": {"value": "=ROUND(ABS(B4-C4), 2)"},
+                "4,0": {"value": "T4"}, "4,1": {"value": 130}, "4,2": {"value": "=ROUND(0.5*B5+0.5*C4, 2)"}, "4,3": {"value": "=ROUND(ABS(B5-C5), 2)"},
+                "5,2": {"value": "平均误差 MAE"}, "5,3": {"value": "=ROUND(AVERAGE(D2:D5), 2)"},
+            },
+        }],
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert abs(float(ws["C2"].value) - 100.0) < 1e-6
+    assert abs(float(ws["C3"].value) - 110.0) < 1e-6
+    assert abs(float(ws["C4"].value) - 110.0) < 1e-6
+    assert abs(float(ws["C5"].value) - 120.0) < 1e-6
+    assert abs(float(ws["D3"].value) - 10.0) < 1e-6
+    assert abs(float(ws["D6"].value) - 5.0) < 1e-6
+
+    # 6. Word 工程变更通知评估表 (ECN) 双线真导出 (.docx + .html) 反读校验
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [{
+            "id": "t_ecn", "type": "table", "title": "工程设计与设备变更通知评估表 (ECN)", "autoCaption": True, "repeatHeader": True,
+            "staticGrid": {
+                "rows": 2, "cols": 6, "colWidths": {"0": 68, "1": 124, "2": 156, "3": 116, "4": 68, "5": 74},
+                "cells": {
+                    "0,0": {"display": "ECN编号"}, "0,1": {"display": "变更对象"}, "0,2": {"display": "技术变更内容"}, "0,3": {"display": "造价/工期影响"}, "0,4": {"display": "提出单位"}, "0,5": {"display": "审批结论"},
+                    "1,0": {"display": "ECN-101"}, "1,1": {"display": "2# 箱变电缆终端"}, "1,2": {"display": "由冷缩式升级为防潮全屏蔽终端"}, "1,3": {"display": "+3.2 万元 / 不影响关键路径"}, "1,4": {"display": "设计院"}, "1,5": {"display": "已批准", "style": {"bg": "#DCFCE7", "bold": True}},
+                },
+            },
+        }],
+    }, {})
+    docx_bytes = export_document_to_docx("round55_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "表 1 · 工程设计与设备变更通知评估表 (ECN)" in xml_s and "ECN-101" in xml_s and "DCFCE7" in xml_s
+    html_s = export_document_to_html(d_out, title="round55_doc").decode("utf-8")
+    assert "工程设计与设备变更通知评估表" in html_s and "防潮全屏蔽终端" in html_s
+
+
+
 
 
 
