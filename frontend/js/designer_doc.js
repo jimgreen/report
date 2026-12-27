@@ -19466,6 +19466,8 @@ export class DocDesigner {
       { id: "insert_ver_hist", label: "一键插入规范「文档版本修订记录表」", kbd: "", kw: "版本 修订 历史 记录表 履历 version history", run: () => this._insertVersionHistoryTable() },
       { id: "insert_fig_tbl_toc", label: "一键生成「图表目录 (List of Figures & Tables)」", kbd: "", kw: "图表目录 图目录 表目录 插图目录 清单 list figures tables toc", run: () => this._openListOfFigTblModal() },
       { id: "insert_kpi_summary_tbl", label: "一键插入「核心指标摘要看板表 (KPI Grid)」", kbd: "", kw: "指标 摘要 看板 卡片 kpi summary metrics grid", run: () => this._openKpiSummaryModal() },
+      { id: "insert_action_plan_tbl", label: "一键插入「任务整改 / 行动计划闭环跟踪表」", kbd: "", kw: "行动计划 整改 跟踪 责任人 闭环 里程碑 action plan raci", run: () => this._openActionPlanModal() },
+      { id: "batch_list_style", label: "章节 / 全文段落一键转为原生列表或还原正文 (• / 1.)", kbd: "", kw: "列表 项目符号 编号 转换 正文 还原 bullet numbered list", run: () => this._openBatchListStyleModal() },
       { id: "insert_exec_summary", label: "一键生成并插入「执行摘要 / 核心结论提示框」", kbd: "", kw: "执行摘要 核心结论 摘要 提示框 callout executive summary", run: () => this._insertExecutiveSummaryCallout() },
       { id: "normalize_units", label: "全文与表格 SI 工程物理单位大小写校准", kbd: "", kw: "单位 kw mw kv kwh hz 规范", run: () => this._normalizeEngineeringUnits() },
       { id: "fullwidth_alnum", label: "全文与表格全角英数字一键转标准半角 (保护中文标点)", kbd: "", kw: "全角 半角 数字 字母 规范 fullwidth halfwidth", run: () => this._normalizeFullwidthAlnum() },
@@ -22656,6 +22658,288 @@ export class DocDesigner {
         idcard: mask.querySelector("#dmsIdCard").checked,
         email: mask.querySelector("#dmsEmail").checked,
         ip: mask.querySelector("#dmsIp").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 项目符号/编号列表批转换：将当前章节或全文正文段落一键批量切换为原生列表
+   * （直接写入后端与三线导出原生生效的 style.listType = "ul" | "ol" | ""，并可选剥离手写前缀避免双重符号，单步撤销）
+   * @param {object} opts { scope?: 'section'|'all', listType?: 'ul'|'ol'|'', stripPrefix?: boolean }
+   */
+  _batchConvertListStyle(opts = {}) {
+    if (!this.config) return { ok: false, updatedCount: 0 };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法批量转换段落列表样式", "warn");
+      return { ok: false, updatedCount: 0 };
+    }
+    const scope = opts.scope === "section" ? "section" : "all";
+    const listType = ["ul", "ol", ""].includes(opts.listType) ? opts.listType : "ul";
+    const stripPrefix = opts.stripPrefix !== false;
+    const blks = this.config.blocks || [];
+
+    let startIdx = 0;
+    let endIdx = blks.length - 1;
+    if (scope === "section" && this.selectedId) {
+      const selIdx = blks.findIndex((b) => b && b.id === this.selectedId);
+      if (selIdx >= 0) {
+        let secStart = selIdx;
+        while (secStart > 0 && blks[secStart]?.type !== "heading") secStart--;
+        const anchorLevel = blks[secStart]?.type === "heading" ? Number(blks[secStart].level || 1) : 99;
+        let secEnd = selIdx;
+        for (let i = selIdx + 1; i < blks.length; i++) {
+          if (blks[i]?.type === "heading" && Number(blks[i].level || 1) <= anchorLevel) break;
+          secEnd = i;
+        }
+        startIdx = blks[secStart]?.type === "heading" ? secStart + 1 : secStart;
+        endIdx = secEnd;
+      }
+    }
+
+    const targets = [];
+    for (let i = startIdx; i <= endIdx; i++) {
+      const b = blks[i];
+      if (!b || b.type !== "paragraph") continue;
+      if (!String(b.text || "").trim()) continue;
+      targets.push(b);
+    }
+    if (!targets.length) {
+      showToast("所选范围内未找到可转换的非空正文段落", "info");
+      return { ok: false, updatedCount: 0 };
+    }
+
+    const prefixRe = /^\s*(?:[-*•·▪▫◦●○]\s+|\d+[.、)）]\s*|[（(]\d+[)）]\s*)/;
+    const modeLabel = listType === "ul" ? "无序项目符号列表" : (listType === "ol" ? "有序编号列表" : "普通正文段落");
+    this._pushUndo?.(`批量转为${modeLabel} (${targets.length} 段)`);
+
+    targets.forEach((b, idx) => {
+      b.style = b.style || {};
+      if (listType) {
+        b.style.listType = listType;
+        if (listType === "ol" && idx === 0) b.style.olReset = true;
+        else delete b.style.olReset;
+      } else {
+        delete b.style.listType;
+        delete b.style.olReset;
+      }
+      if (stripPrefix && typeof b.text === "string" && prefixRe.test(b.text)) {
+        b.text = b.text.replace(prefixRe, "");
+        if (typeof b.html === "string" && b.html) {
+          b.html = b.html.replace(prefixRe, "");
+        }
+      }
+    });
+
+    this.renderStage?.();
+    showToast(`已将 ${targets.length} 个段落批量转换为${modeLabel}`, "ok");
+    return { ok: true, updatedCount: targets.length, listType };
+  }
+
+  /** 打开「章节 / 全文段落原生列表批转换」弹窗 */
+  _openBatchListStyleModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docBatchListStyleModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docBatchListStyleModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>段落批量转换原生列表 / 还原正文</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dblsClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>作用范围</span>
+            <select id="dblsScope" class="input-sm">
+              <option value="section" selected>当前光标所在章节的正文段落</option>
+              <option value="all">全文所有非空正文段落</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>目标样式</span>
+            <select id="dblsType" class="input-sm">
+              <option value="ul" selected>无序项目符号列表 (•)</option>
+              <option value="ol">有序编号列表 (1. 2. 3.)</option>
+              <option value="">还原为普通正文段落（取消列表）</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="dblsStrip" checked /> 自动剥离已有手写序号 / 符号前缀（防双重符号）
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dblsCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dblsRun">执行转换</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dblsClose").onclick = close;
+    mask.querySelector("#dblsCancel").onclick = close;
+    mask.querySelector("#dblsRun").onclick = () => {
+      const res = this._batchConvertListStyle({
+        scope: mask.querySelector("#dblsScope").value,
+        listType: mask.querySelector("#dblsType").value,
+        stripPrefix: mask.querySelector("#dblsStrip").checked,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Word 工程/运维/项目管理报告标准附件：一键插入「任务整改 / 行动计划闭环跟踪表 (Action Plan)」
+   * （规范字典 colWidths、跨页重复表头、优先级与状态区分底色，三线导出完全保真，单步撤销）
+   * @param {object} opts { preset?: 'defect'|'milestone'|'risk', rows?: number }
+   */
+  _insertActionPlanTable(opts = {}) {
+    if (!this.config) return { ok: false };
+    if (this.locked) {
+      showToast("当前文档已锁定，无法插入行动计划跟踪表", "warn");
+      return { ok: false };
+    }
+    const preset = ["defect", "milestone", "risk"].includes(opts.preset) ? opts.preset : "defect";
+    const rowCount = Math.max(2, Math.min(12, Math.round(Number(opts.rows || 4))));
+    const now = new Date();
+    const fmtDate = (addDays) => {
+      const d = new Date(now.getTime() + addDays * 86400000);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+
+    const presets = {
+      defect: {
+        title: "缺陷整改闭环跟踪表",
+        samples: [
+          ["主变冷却风扇异响排查与轴承更换", "运维班组", fmtDate(3), "高", "进行中"],
+          ["10kV 开关柜红外测温复核与紧固", "检修班组", fmtDate(7), "中", "待复验"],
+          ["保护定值台账与二次回路核对更新", "继保专责", fmtDate(14), "低", "已闭环"],
+        ],
+      },
+      milestone: {
+        title: "项目里程碑行动计划表",
+        samples: [
+          ["完成核心模块联调与性能压测报告", "研发负责人", fmtDate(5), "高", "进行中"],
+          ["组织业务方 UAT 验收与问题清单收敛", "项目经理", fmtDate(10), "高", "未开始"],
+          ["输出正式上线切换方案与应急回滚手册", "运维负责人", fmtDate(15), "中", "未开始"],
+        ],
+      },
+      risk: {
+        title: "关键风险应对措施跟踪表",
+        samples: [
+          ["高峰负荷时段备品备件安全库存预警补齐", "物资专责", fmtDate(4), "高", "进行中"],
+          ["极端天气应急预案演练与通讯链路双活验证", "安全专责", fmtDate(12), "中", "待确认"],
+          ["第三方接口限流降级兜底策略联调测试", "架构师", fmtDate(8), "中", "已闭环"],
+        ],
+      },
+    };
+    const meta = presets[preset];
+    const hdrs = ["序号", "事项与措施", "责任人", "截止日期", "优先级", "当前状态"];
+    const cells = {};
+    hdrs.forEach((h, ci) => {
+      cells[`0,${ci}`] = {
+        display: h,
+        value: h,
+        style: { bold: true, bg: "#EFF6FF", color: "#1E3A8A", align: "center", border: true },
+      };
+    });
+
+    const prioStyle = (p) => (p === "高" ? { bg: "#FEE2E2", color: "#B91C1C", bold: true } : (p === "中" ? { bg: "#FEF3C7", color: "#92400E" } : { bg: "#F1F5F9", color: "#475569" }));
+    const statStyle = (s) => (s === "已闭环" ? { bg: "#DCFCE7", color: "#15803D", bold: true } : (s === "进行中" ? { bg: "#DBEAFE", color: "#1D4ED8" } : {}));
+
+    for (let i = 0; i < rowCount; i++) {
+      const r = i + 1;
+      const sample = meta.samples[i] || ["", "", fmtDate(7 * (i + 1)), "中", "未开始"];
+      const rowVals = [String(r), ...sample];
+      rowVals.forEach((v, ci) => {
+        const st = { align: ci === 1 ? "left" : "center", border: true };
+        if (ci === 4) Object.assign(st, prioStyle(v));
+        else if (ci === 5) Object.assign(st, statStyle(v));
+        else if (i % 2 === 1) st.bg = "#F8FAFC";
+        cells[`${r},${ci}`] = { display: v, value: v, style: st };
+      });
+    }
+
+    const blks = (this.config.blocks = this.config.blocks || []);
+    const ts = Date.now().toString(36);
+    const hBlk = { id: `b_ap_h_${ts}`, type: "heading", level: 2, text: meta.title };
+    const tBlk = {
+      id: `b_ap_t_${ts}`,
+      type: "table",
+      title: meta.title,
+      caption: meta.title,
+      autoCaption: true,
+      repeatHeader: true,
+      columns: hdrs,
+      maxRows: rowCount + 1,
+      staticGrid: {
+        rows: rowCount + 1,
+        cols: 6,
+        colWidths: { "0": 48, "1": 236, "2": 76, "3": 92, "4": 68, "5": 88 },
+        cells,
+      },
+    };
+
+    const selIdx = this.selectedId ? blks.findIndex((b) => b && b.id === this.selectedId) : -1;
+    const insertIdx = selIdx >= 0 ? selIdx + 1 : blks.length;
+    this._pushUndo?.(`插入「${meta.title}」 (${rowCount} 行)`);
+    blks.splice(insertIdx, 0, hBlk, tBlk);
+    this.selectedId = tBlk.id;
+    this.renderStage?.();
+    this._renderOutline?.();
+    showToast(`已插入「${meta.title}」（含 ${rowCount} 行明细与跨页重复表头）`, "ok");
+    return { ok: true, tableId: tBlk.id, headingId: hBlk.id, rowCount };
+  }
+
+  /** 打开「一键插入任务整改 / 行动计划闭环跟踪表」弹窗 */
+  _openActionPlanModal() {
+    if (!this.config) return;
+    const old = document.getElementById("docActionPlanModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "docActionPlanModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:410px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>插入任务整改 / 行动计划跟踪表</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="dapClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>模板场景</span>
+            <select id="dapPreset" class="input-sm">
+              <option value="defect" selected>设备缺陷整改闭环跟踪表</option>
+              <option value="milestone">项目里程碑行动计划表</option>
+              <option value="risk">关键风险应对措施跟踪表</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>初始明细行数</span>
+            <select id="dapRows" class="input-sm mono">
+              <option value="3">3 行</option>
+              <option value="4" selected>4 行</option>
+              <option value="6">6 行</option>
+              <option value="8">8 行</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="dapCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="dapRun">插入跟踪表</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#dapClose").onclick = close;
+    mask.querySelector("#dapCancel").onclick = close;
+    mask.querySelector("#dapRun").onclick = () => {
+      const res = this._insertActionPlanTable({
+        preset: mask.querySelector("#dapPreset").value,
+        rows: Number(mask.querySelector("#dapRows").value || 4),
       });
       if (res.ok) close();
     };

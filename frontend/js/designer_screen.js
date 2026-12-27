@@ -5664,6 +5664,8 @@ export class ScreenDesigner {
       { id: "snap_grid", label: "选区 / 本页组件一键网格吸附像素规整 (Snap to Grid)", kbd: "", kw: "网格 吸附 像素 对齐 规整 snap grid align", run: () => this.openSnapGridModal() },
       { id: "select_similar", label: "按特征一键批量选择相似组件 (同类型/同数据集/有告警)", kbd: "", kw: "选择 相似 批量 筛选 同类型 同数据集 select similar filter", run: () => this.openSelectSimilarModal() },
       { id: "wrap_group_box", label: "封装多选组件为 QGroupBox 分组面板 (保留相对布局)", kbd: "", kw: "分组 面板 封装 容器 groupbox qgroupbox wrap", run: () => this.openWrapGroupBoxModal() },
+      { id: "unwrap_container", label: "一键解包选中容器并无损释放子组件到顶层 (Break Layout)", kbd: "", kw: "解包 拆散 容器 释放 顶层 unwrap break container ungroup", run: () => this.unwrapSelectedContainer() },
+      { id: "gen_reset_filters_btn", label: "一键生成「↺ 重置筛选」按钮 (自动连线复位变量与刷新)", kbd: "", kw: "重置 复位 筛选 按钮 清除 条件 reset filters button", run: () => this.generateResetFiltersButton() },
       { id: "sync_data_binding", label: "以主选组件为母版同步数据绑定与刷新周期", kbd: "", kw: "同步 数据源 绑定 刷新周期 sync dataset binding", run: () => this.syncDataBindingFromPrimary() },
       { id: "form_layout", label: "多选组件表单双列对齐 (QFormLayout)", kbd: "", kw: "表单 对齐 双列 form", run: () => this.arrangeAsFormLayout() },
       { id: "grid_arrange", label: "多选组件自由画布宫格排布", kbd: "", kw: "宫格 网格 卡片 grid", run: () => this.openGridArrangeModal() },
@@ -8930,6 +8932,173 @@ export class ScreenDesigner {
       });
       if (res.ok) close();
     };
+  }
+
+  /**
+   * 借鉴 Qt Designer「打散/解包容器 (Break Layout / Unwrap Container)」：
+   * 将选中容器（ctrl_group_box / ctrl_tab_container / ctrl_dialog / ctrl_panel / ctrl_layout_box）内的子组件
+   * 无损还原绝对画布坐标并释放到父级/顶层，随后移除容器外壳（单步撤销）
+   */
+  unwrapSelectedContainer() {
+    if (!this.dashboard) return { ok: false, releasedCount: 0 };
+    const containerTypes = new Set(["ctrl_group_box", "ctrl_tab_container", "ctrl_dialog", "ctrl_panel", "ctrl_layout_box", "ctrl_splitter"]);
+    const target = (this.widgets || []).find((w) => w.id === this.selectedId && containerTypes.has(w.type));
+    if (!target) {
+      showToast("请先选中 1 个容器组件（分组面板 / 多页签 / 弹窗 / 布局盒）再执行解包", "info");
+      return { ok: false, releasedCount: 0 };
+    }
+    if (target.locked) {
+      showToast("当前容器已锁定，请先解锁后再解包", "warn");
+      return { ok: false, releasedCount: 0 };
+    }
+    const children = (this.widgets || []).filter((w) => w && w.parentId === target.id);
+    const parentOfBox = target.parentId || "";
+    const parentTabOfBox = target.parentTab;
+    const bx = Number(target.x || 0);
+    const by = Number(target.y || 0);
+    const cw = Math.max(320, Number(this.dashboard.config?.canvas?.width || 1280));
+    const ch = Math.max(240, Number(this.dashboard.config?.canvas?.height || 740));
+
+    this.snapshot(`解包容器「${target.title || target.id}」释放 ${children.length} 个子组件`);
+    const releasedIds = [];
+    children.forEach((c) => {
+      let nx = Math.round(bx + Number(c.x || 0));
+      let ny = Math.round(by + Number(c.y || 0));
+      if (!parentOfBox) {
+        nx = Math.max(0, Math.min(nx, Math.max(0, cw - Number(c.w || 40))));
+        ny = Math.max(0, Math.min(ny, Math.max(0, ch - Number(c.h || 30))));
+      }
+      c.x = nx;
+      c.y = ny;
+      if (parentOfBox) c.parentId = parentOfBox;
+      else delete c.parentId;
+      if (parentTabOfBox !== undefined) c.parentTab = parentTabOfBox;
+      else delete c.parentTab;
+      releasedIds.push(c.id);
+    });
+    const idx = this.widgets.findIndex((w) => w.id === target.id);
+    if (idx >= 0) this.widgets.splice(idx, 1);
+
+    // 清理指向被移除容器外壳的孤立交互（保留子组件自身全部交互）
+    if (Array.isArray(this.dashboard.config?.interactions)) {
+      this.dashboard.config.interactions = this.dashboard.config.interactions.filter(
+        (ix) => ix && ix.sourceId !== target.id && ix.targetId !== target.id
+      );
+    }
+
+    this.selectedId = releasedIds[0] || null;
+    this.multiSelected = new Set(releasedIds);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已解包容器「${target.title || target.id}」，释放 ${releasedIds.length} 个组件至上层`, "ok");
+    return { ok: true, releasedCount: releasedIds.length, releasedIds };
+  }
+
+  /**
+   * 借鉴 BI / SCADA 筛选工具栏标准能力：一键生成「↺ 重置筛选」按钮并自动连线复位本页全部筛选变量（reset_vars + set_var 默认值）
+   * 且联动刷新本页全部数据图表与表格（refresh_widget），单步撤销
+   */
+  generateResetFiltersButton() {
+    if (!this.dashboard) return { ok: false };
+    const widgets = this.widgets || [];
+    const dataTypes = new Set(["line", "bar", "pie", "area", "scatter", "radar", "gauge", "kpi", "table", "funnel", "heatmap", "treemap", "map", "sankey"]);
+    const filterCtrls = widgets.filter((w) => {
+      if (!w || !String(w.type || "").startsWith("ctrl_")) return false;
+      const bv = String(w.style?.bindVar || w.bindVar || "").trim();
+      return Boolean(bv);
+    });
+    const dataWidgets = widgets.filter((w) => w && dataTypes.has(w.type));
+
+    const canvas = this.dashboard.config?.canvas || { width: 1280, height: 740 };
+    const cw = Math.max(480, Number(canvas.width || 1280));
+    const btnW = 112;
+    const btnH = 34;
+    let bx = cw - btnW - 20;
+    let by = 16;
+    if (filterCtrls.length) {
+      const topRow = filterCtrls.filter((w) => !w.parentId);
+      if (topRow.length) {
+        const rightEdge = Math.max(...topRow.map((w) => Number(w.x || 0) + Number(w.w || 120)));
+        const minY = Math.min(...topRow.map((w) => Number(w.y || 16)));
+        if (rightEdge + 12 + btnW <= cw - 8) {
+          bx = Math.round(rightEdge + 12);
+          by = Math.round(minY);
+        }
+      }
+    }
+
+    const ts = Date.now().toString(36);
+    const btnId = `w_btn_reset_${ts}`;
+    let maxZ = Math.max(...widgets.map((w) => Number(w.zIndex || 1)), 1);
+    const defBtnStyle = typeof getDefaultWidgetStyle === "function" ? (getDefaultWidgetStyle("ctrl_button") || {}) : {};
+    const btn = {
+      id: btnId,
+      type: "ctrl_button",
+      title: "↺ 重置筛选",
+      objectName: `btnResetFilters_${ts.slice(-4)}`,
+      x: bx,
+      y: by,
+      w: btnW,
+      h: btnH,
+      zIndex: ++maxZ,
+      style: { ...defBtnStyle, label: "↺ 重置筛选", variant: "secondary" },
+    };
+
+    this.snapshot("一键生成「重置筛选」按钮与自动联动");
+    this.widgets.push(btn);
+    if (!Array.isArray(this.dashboard.config.interactions)) this.dashboard.config.interactions = [];
+    const ixList = this.dashboard.config.interactions;
+    let wireCount = 0;
+
+    // 1) 重置内存变量（优先使用真实运行时支持的 reset_vars，再针对显式 defaultValue 补写 set_var）
+    ixList.push({
+      id: `ix_rst_vars_${ts}`,
+      sourceId: btnId,
+      signal: "onClick",
+      slot: "reset_vars",
+      targetId: "",
+      params: {},
+    });
+    wireCount++;
+
+    const seenVars = new Set();
+    filterCtrls.forEach((fc, idx) => {
+      const vn = String(fc.style?.bindVar || fc.bindVar || "").trim();
+      if (!vn || seenVars.has(vn)) return;
+      seenVars.add(vn);
+      const defV = fc.style?.defaultValue;
+      if (defV !== undefined && defV !== "") {
+        ixList.push({
+          id: `ix_rst_v_${ts}_${idx}`,
+          sourceId: btnId,
+          signal: "onClick",
+          slot: "set_var",
+          targetId: "",
+          params: { varName: vn, value: defV },
+        });
+        wireCount++;
+      }
+    });
+
+    // 2) 刷新本页全部数据图表与表格
+    dataWidgets.forEach((dw, idx) => {
+      ixList.push({
+        id: `ix_rst_rf_${ts}_${idx}`,
+        sourceId: btnId,
+        signal: "onClick",
+        slot: "refresh_widget",
+        targetId: dw.id,
+        params: {},
+      });
+      wireCount++;
+    });
+
+    this.selectedId = btnId;
+    this.multiSelected = new Set([btnId]);
+    this.renderAll ? this.renderAll() : this.renderCanvas?.();
+    this.renderInspector?.();
+    showToast(`已生成「↺ 重置筛选」按钮，自动连线 ${seenVars.size} 个筛选变量与 ${dataWidgets.length} 个数据组件`, "ok");
+    return { ok: true, buttonId: btnId, varCount: seenVars.size, refreshCount: dataWidgets.length, wireCount };
   }
 
   /**

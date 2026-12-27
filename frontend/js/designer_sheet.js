@@ -15268,6 +15268,8 @@ export class SheetDesigner {
       { id: "linear_forecast", label: "选区历史序列最小二乘线性趋势外推预测 (FORECAST)", kbd: "", kw: "预测 趋势 外推 回归 线性 未来 forecast linear trend", run: () => this._openLinearForecastModal() },
       { id: "split_pos_neg", label: "选区正负数值一键拆分为「正项/收入 + 负项/支出」两列公式", kbd: "", kw: "正负 拆列 收入 支出 借方 贷方 上网 下网 split positive negative", run: () => this._openSplitPosNegModal() },
       { id: "cross_sheet_lookup", label: "跨工作表向导式关联匹配填充 (VLOOKUP / XLOOKUP)", kbd: "", kw: "跨表 匹配 关联 查找 填充 对账 vlookup xlookup lookup", run: () => this._openCrossSheetLookupModal() },
+      { id: "progress_bar_col", label: "选区数值列派生「可视化进度条 / 数据条」微图列", kbd: "", kw: "进度条 数据条 微图 可视化 条形图 progress bar databar sparkbar", run: () => this._openProgressBarModal() },
+      { id: "balance_check_col", label: "选区一键生成「借贷 / 行列勾稽平衡核查」公式列", kbd: "", kw: "勾稽 平衡 对账 核查 借贷 校验 差额 balance check reconcile", run: () => this._openBalanceCheckModal() },
       { id: "del_rows_by_kw", label: "按关键字批量删除匹配整行 (如 已作废 / 测试)", kbd: "", kw: "删除行 关键字 清洗 过滤 作废 delete rows keyword", run: () => this._openDeleteRowsByKwModal() },
       { id: "build_wb_toc", label: "跨工作表一键生成 / 刷新「工作簿目录索引表」", kbd: "", kw: "目录 索引 总览 工作簿 toc index sheets", run: () => this._buildWorkbookTocSheet() },
       { id: "clear_fmt_only", label: "一键清除选区格式 (保留数值与公式)", kbd: "", kw: "清除格式 还原样式 clear format", run: () => this._clearSelectionFormattingOnly() },
@@ -18872,6 +18874,301 @@ export class SheetDesigner {
         srcValCol: Number(srcValSel.value),
         fallback: fbRaw === "0" ? 0 : fbRaw,
         mode: mask.querySelector("#sclMode").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴 Excel 条件格式「数据条 (Data Bars)」：为选区首列数值在右侧派生纯文本 Unicode 可视化进度条列
+   * （如 ████████░░ 80.0%，按阈值三色着字，在线预览与 .xlsx 导出 100% 原生可见，单步撤销）
+   * @param {object} opts { scaleMode?: 'auto_max'|'fixed_100'|'ratio_1', barWidth?: number, header?: string }
+   */
+  _addProgressBarColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, count: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法生成进度条列", "warn");
+      return { ok: false, count: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const srcCol = c1;
+    const dstCol = c2 + 1;
+    const scaleMode = ["auto_max", "fixed_100", "ratio_1"].includes(opts.scaleMode) ? opts.scaleMode : "auto_max";
+    const barWidth = Math.max(5, Math.min(20, Math.round(Number(opts.barWidth || 10))));
+    const header = String(opts.header || "进度可视化").trim() || "进度可视化";
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.startsWith("=")) return null;
+      const isPct = s.endsWith("%");
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      if (!Number.isFinite(n)) return null;
+      return isPct && scaleMode === "ratio_1" ? n / 100 : n;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const n = parseN(cells[`${r},${srcCol}`]?.value);
+      if (n !== null) rowsHit.push({ r, n });
+    }
+    if (!rowsHit.length) {
+      showToast("选区首列未检测到有效的静态数值行", "info");
+      return { ok: false, count: 0 };
+    }
+
+    const maxRef = scaleMode === "fixed_100"
+      ? 100
+      : (scaleMode === "ratio_1" ? 1 : Math.max(...rowsHit.map((x) => Math.abs(x.n)), 1e-9));
+
+    this.snapshot(`生成可视化进度条列 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        style: { ...(cells[`${hdrRow},${srcCol}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    rowsHit.forEach(({ r, n }) => {
+      const ratio = Math.max(0, Math.min(1, n / maxRef));
+      const filled = Math.round(ratio * barWidth);
+      const barStr = "█".repeat(filled) + "░".repeat(barWidth - filled);
+      const pctStr = `${(ratio * 100).toFixed(1)}%`;
+      const color = ratio >= 0.8 ? "#15803D" : (ratio >= 0.4 ? "#1D4ED8" : "#B91C1C");
+      cells[`${r},${dstCol}`] = {
+        value: `${barStr} ${pctStr}`,
+        style: { align: "left", border: true, color, format: "text" },
+      };
+    });
+
+    this.sheet.colWidths = this.sheet.colWidths || {};
+    this.sheet.colWidths[String(dstCol)] = Math.max(150, barWidth * 11 + 56);
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`已生成「${header}」可视化进度条列（共 ${rowsHit.length} 行）`, "ok");
+    return { ok: true, dstCol, count: rowsHit.length, maxRef };
+  }
+
+  /** 打开「选区数值派生可视化进度条列」弹窗 */
+  _openProgressBarModal() {
+    if (!this.sheet) return;
+    const old = document.getElementById("sheetProgressBarModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetProgressBarModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:400px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>派生可视化进度条 / 数据条列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="spbClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>满格基准模式</span>
+            <select id="spbScale" class="input-sm">
+              <option value="auto_max" selected>按本列最大值归一化 (100% = Max)</option>
+              <option value="fixed_100">按固定满分 100（如得分/百分制）</option>
+              <option value="ratio_1">按比例 0~1（如达成率/小数占比）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>条块宽度</span>
+              <select id="spbWidth" class="input-sm mono">
+                <option value="8">8 格（紧凑）</option>
+                <option value="10" selected>10 格（标准）</option>
+                <option value="12">12 格（精细）</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="spbHdr" class="input-sm" value="进度可视化" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="spbCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="spbRun">生成进度条</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#spbClose").onclick = close;
+    mask.querySelector("#spbCancel").onclick = close;
+    mask.querySelector("#spbRun").onclick = () => {
+      const res = this._addProgressBarColumn({
+        scaleMode: mask.querySelector("#spbScale").value,
+        barWidth: Number(mask.querySelector("#spbWidth").value || 10),
+        header: mask.querySelector("#spbHdr").value,
+      });
+      if (res.ok) close();
+    };
+  }
+
+  /**
+   * 借鉴财务试算平衡与能源守恒对账：在选区右侧一键派生「借贷 / 行列勾稽平衡核查」动态公式列
+   * （两列模式 =IF(ABS(A2-B2)<tol, "✓ 平衡", A2-B2)；多列模式 =IF(ABS(SUM(A2:C2)-D2)<tol, "✓ 平衡", SUM(A2:C2)-D2)）
+   * @param {object} opts { mode?: 'two_cols'|'sum_to_last', tolerance?: number, header?: string }
+   */
+  _addBalanceCheckColumn(opts = {}) {
+    if (!this.sheet) return { ok: false, totalRows: 0, balancedCount: 0, unbalancedCount: 0 };
+    if (this.sheet.protected) {
+      showToast("当前工作表已受保护，无法生成勾稽核查列", "warn");
+      return { ok: false, totalRows: 0, balancedCount: 0, unbalancedCount: 0 };
+    }
+    const { r1, c1, r2, c2 } = this.normSel;
+    const colSpan = c2 - c1 + 1;
+    if (colSpan < 2) {
+      showToast("请先框选至少 2 列（如左列与右列，或前 N-1 列明细与末列合计）", "info");
+      return { ok: false, totalRows: 0, balancedCount: 0, unbalancedCount: 0 };
+    }
+    const mode = opts.mode === "sum_to_last" || (opts.mode !== "two_cols" && colSpan >= 3) ? "sum_to_last" : "two_cols";
+    const tol = Math.max(0.0001, Number(opts.tolerance ?? 0.01));
+    const header = String(opts.header || "勾稽核查").trim() || "勾稽核查";
+    const dstCol = c2 + 1;
+    const c1L = colToLetters(c1);
+    const prevL = colToLetters(c2 - 1);
+    const c2L = colToLetters(c2);
+    const cells = (this.sheet.cells = this.sheet.cells || {});
+
+    const parseN = (v) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (s.startsWith("=")) return NaN;
+      const n = Number(s.replace(/[,¥$￥%\s]/g, ""));
+      return Number.isFinite(n) ? n : null;
+    };
+
+    const rowsHit = [];
+    for (let r = r1; r <= r2; r++) {
+      const rightN = parseN(cells[`${r},${c2}`]?.value);
+      const leftN = parseN(cells[`${r},${c1}`]?.value);
+      if (rightN === null || leftN === null) continue;
+      let diff = NaN;
+      if (mode === "sum_to_last") {
+        let sumVal = 0;
+        let allFinite = Number.isFinite(rightN);
+        for (let c = c1; c <= c2 - 1; c++) {
+          const v = parseN(cells[`${r},${c}`]?.value);
+          if (v === null) continue;
+          if (!Number.isFinite(v)) { allFinite = false; break; }
+          sumVal += v;
+        }
+        if (allFinite) diff = sumVal - rightN;
+      } else if (Number.isFinite(leftN) && Number.isFinite(rightN)) {
+        diff = leftN - rightN;
+      }
+      rowsHit.push({ r, diff });
+    }
+    if (!rowsHit.length) {
+      showToast("选区未检测到有效的数值核对行", "info");
+      return { ok: false, totalRows: 0, balancedCount: 0, unbalancedCount: 0 };
+    }
+
+    this.snapshot(`派生勾稽平衡核查列 (${rowsHit.length} 行)`);
+    if (dstCol + 1 > (this.sheet.cols || 10)) this.sheet.cols = dstCol + 1;
+    const hdrRow = !rowsHit.some((x) => x.r === r1)
+      ? r1
+      : (r1 > 0 && !cells[`${r1 - 1},${dstCol}`]?.value ? r1 - 1 : -1);
+    if (hdrRow >= 0) {
+      cells[`${hdrRow},${dstCol}`] = {
+        value: header,
+        style: { ...(cells[`${hdrRow},${c1}`]?.style || {}), bold: true, align: "center", border: true, bg: "#EFF6FF" },
+      };
+    }
+
+    let balancedCount = 0;
+    let unbalancedCount = 0;
+    rowsHit.forEach(({ r, diff }) => {
+      const rowNo = r + 1;
+      const expr = mode === "sum_to_last"
+        ? `=IF(ABS(SUM(${c1L}${rowNo}:${prevL}${rowNo})-${c2L}${rowNo})<${tol}, "✓ 平衡", SUM(${c1L}${rowNo}:${prevL}${rowNo})-${c2L}${rowNo})`
+        : `=IF(ABS(${c1L}${rowNo}-${c2L}${rowNo})<${tol}, "✓ 平衡", ${c1L}${rowNo}-${c2L}${rowNo})`;
+      const st = { align: "center", border: true, bold: true };
+      if (Number.isFinite(diff)) {
+        if (Math.abs(diff) < tol) {
+          balancedCount++;
+          st.bg = "#DCFCE7";
+          st.color = "#15803D";
+        } else {
+          unbalancedCount++;
+          st.bg = "#FEE2E2";
+          st.color = "#B91C1C";
+        }
+      }
+      cells[`${r},${dstCol}`] = { value: expr, style: st };
+    });
+
+    this.sel = { r1, c1: dstCol, r2, c2: dstCol };
+    this.renderAll ? this.renderAll() : this.renderGrid?.();
+    this.syncSelectionUI?.();
+    showToast(`勾稽核查完成：平衡 ${balancedCount} 行，存在差额 ${unbalancedCount} 行`, unbalancedCount ? "warn" : "ok");
+    return { ok: true, dstCol, totalRows: rowsHit.length, balancedCount, unbalancedCount, mode };
+  }
+
+  /** 打开「借贷 / 行列勾稽平衡核查公式列」弹窗 */
+  _openBalanceCheckModal() {
+    if (!this.sheet) return;
+    const { c1, c2 } = this.normSel;
+    const colSpan = c2 - c1 + 1;
+    const old = document.getElementById("sheetBalanceCheckModal");
+    if (old) old.remove();
+    const mask = document.createElement("div");
+    mask.id = "sheetBalanceCheckModal";
+    mask.className = "modal-backdrop open";
+    mask.innerHTML = `
+      <div class="modal-card" style="width:420px;max-width:94vw;">
+        <div class="modal-head">
+          <h3>借贷 / 行列勾稽平衡核查公式列</h3>
+          <button type="button" class="btn btn-xs btn-ghost" id="sbcClose">✕</button>
+        </div>
+        <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <label style="display:flex;flex-direction:column;gap:4px;">
+            <span>勾稽核对规则</span>
+            <select id="sbcMode" class="input-sm">
+              <option value="two_cols" ${colSpan <= 2 ? "selected" : ""}>两列差额对账（首列 vs 末列，如借方 vs 贷方）</option>
+              <option value="sum_to_last" ${colSpan >= 3 ? "selected" : ""}>明细汇总勾稽（前 N-1 列之和 vs 末列总计）</option>
+            </select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>浮点容差阈值</span>
+              <select id="sbcTol" class="input-sm mono">
+                <option value="0.001">0.001（高精度）</option>
+                <option value="0.01" selected>0.01（财务分位）</option>
+                <option value="0.1">0.1（工程允许尾差）</option>
+              </select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;">
+              <span>新列标题</span>
+              <input id="sbcHdr" class="input-sm" value="勾稽核查" />
+            </label>
+          </div>
+        </div>
+        <div class="modal-foot" style="display:flex;justify-content:flex-end;gap:6px;padding:8px 12px;border-top:1px solid var(--border-subtle);">
+          <button type="button" class="btn btn-xs" id="sbcCancel">取消</button>
+          <button type="button" class="btn btn-xs btn-primary" id="sbcRun">生成核查列</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
+    mask.querySelector("#sbcClose").onclick = close;
+    mask.querySelector("#sbcCancel").onclick = close;
+    mask.querySelector("#sbcRun").onclick = () => {
+      const res = this._addBalanceCheckColumn({
+        mode: mask.querySelector("#sbcMode").value,
+        tolerance: Number(mask.querySelector("#sbcTol").value || 0.01),
+        header: mask.querySelector("#sbcHdr").value,
       });
       if (res.ok) close();
     };

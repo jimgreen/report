@@ -8828,3 +8828,250 @@ console.log("ROUND40_NODE_PASS");
     assert "138****5678" in html_s and "139****4321" in html_s
 
 
+def test_round41_qt_unwrap_resetbtn_sheet_progbar_balance_and_doc_list_actionplan_e2e():
+    """第 41 轮：验证 Qt 解包容器与重置筛选按钮、Excel 进度条列与勾稽平衡公式、Word 段落列表批转换与行动计划跟踪表端到端及导出"""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+    from backend.services.report_engine import render_report
+    from backend.services.export_service import export_report_to_xlsx
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+
+// 1. Qt 一键解包容器释放子组件 + 一键生成「↺ 重置筛选」复位按钮
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.dashboard = {
+  id: 41,
+  config: {
+    canvas: { width: 1280, height: 720 },
+    interactions: [],
+    pages: [{
+      name: "调度看板",
+      widgets: [
+        { id: "grp1", type: "ctrl_group_box", title: "筛选组", x: 100, y: 50, w: 400, h: 120 },
+        { id: "f1", type: "ctrl_select", title: "区域", parentId: "grp1", x: 20, y: 40, w: 160, h: 34, style: { bindVar: "area", defaultValue: "ALL" } },
+        { id: "f2", type: "ctrl_input", title: "关键字", parentId: "grp1", x: 200, y: 40, w: 160, h: 34, style: { bindVar: "kw" } },
+        { id: "ch1", type: "line", title: "负荷趋势", x: 40, y: 200, w: 500, h: 240 },
+      ],
+    }],
+  },
+};
+scr._normalizePagesAndWidgets();
+scr.selectedId = "grp1";
+const uw = scr.unwrapSelectedContainer();
+assert.equal(uw.ok, true);
+assert.equal(uw.releasedCount, 2);
+assert.equal(scr.widgets.find((w) => w.id === "grp1"), undefined);
+const f1After = scr.widgets.find((w) => w.id === "f1");
+assert.equal(f1After.parentId, undefined);
+assert.equal(f1After.x, 120); // 100 + 20
+assert.equal(f1After.y, 90);  // 50 + 40
+
+const rb = scr.generateResetFiltersButton();
+assert.equal(rb.ok, true);
+assert.equal(rb.varCount, 2);
+assert.equal(rb.refreshCount, 1);
+const btn = scr.widgets.find((w) => w.id === rb.buttonId);
+assert.equal(btn.type, "ctrl_button");
+const ixList = scr.dashboard.config.interactions;
+assert.ok(ixList.some((x) => x.sourceId === rb.buttonId && x.slot === "reset_vars"));
+assert.ok(ixList.some((x) => x.sourceId === rb.buttonId && x.slot === "set_var" && x.params?.varName === "area" && x.params?.value === "ALL"));
+assert.ok(ixList.some((x) => x.sourceId === rb.buttonId && x.slot === "refresh_widget" && x.targetId === "ch1"));
+
+// 2. Excel 可视化进度条列 + 勾稽平衡核查公式列
+const rpt = new sheetMod.SheetDesigner({});
+rpt.renderAll = () => {};
+rpt.renderGrid = () => {};
+rpt.syncSelectionUI = () => {};
+rpt.report = {
+  id: 41,
+  config: {
+    sheets: [{
+      name: "考核对账",
+      rows: 8, cols: 8,
+      cells: {
+        "0,0": { value: "项目" }, "0,1": { value: "完成分" },
+        "1,0": { value: "风电" }, "1,1": { value: 90 },
+        "2,0": { value: "光伏" }, "2,1": { value: 50 },
+        "3,0": { value: "储能" }, "3,1": { value: 20 },
+      },
+    }],
+  },
+};
+rpt.activeSheetIdx = 0;
+rpt.sel = { r1: 0, c1: 1, r2: 3, c2: 1 };
+const pb = rpt._addProgressBarColumn({ scaleMode: "fixed_100", barWidth: 10, header: "完成条" });
+assert.equal(pb.ok, true);
+assert.equal(pb.count, 3);
+assert.equal(rpt.sheet.cells["1,2"].value, "█████████░ 90.0%");
+assert.equal(rpt.sheet.cells["1,2"].style.color, "#15803D");
+assert.equal(rpt.sheet.cells["2,2"].value, "█████░░░░░ 50.0%");
+assert.equal(rpt.sheet.cells["2,2"].style.color, "#1D4ED8");
+assert.equal(rpt.sheet.cells["3,2"].value, "██░░░░░░░░ 20.0%");
+assert.equal(rpt.sheet.cells["3,2"].style.color, "#B91C1C");
+
+// 多列明细汇总勾稽核查
+rpt.report.config.sheets.push({
+  name: "勾稽试算",
+  rows: 6, cols: 6,
+  cells: {
+    "0,0": { value: "一月" }, "0,1": { value: "二月" }, "0,2": { value: "合计" },
+    "1,0": { value: 40 },     "1,1": { value: 60 },     "1,2": { value: 100 },
+    "2,0": { value: 30 },     "2,1": { value: 50 },     "2,2": { value: 95 },
+  },
+});
+rpt.activeSheetIdx = 1;
+rpt.sel = { r1: 0, c1: 0, r2: 2, c2: 2 };
+const bc = rpt._addBalanceCheckColumn({ mode: "sum_to_last", tolerance: 0.01 });
+assert.equal(bc.ok, true);
+assert.equal(bc.balancedCount, 1);
+assert.equal(bc.unbalancedCount, 1);
+assert.equal(rpt.sheet.cells["1,3"].value, '=IF(ABS(SUM(A2:B2)-C2)<0.01, "✓ 平衡", SUM(A2:B2)-C2)');
+assert.equal(rpt.sheet.cells["1,3"].style.color, "#15803D");
+assert.equal(rpt.sheet.cells["2,3"].style.color, "#B91C1C");
+
+// 3. Word 段落原生列表批转换 + 行动计划闭环跟踪表
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc._renderOutline = () => {};
+doc.config = {
+  page: { size: "A4", orientation: "portrait" },
+  blocks: [
+    { id: "h1", type: "heading", level: 1, text: "一、本周重点事项" },
+    { id: "p1", type: "paragraph", text: "1. 完成主变油色谱在线监测校核", style: {} },
+    { id: "p2", type: "paragraph", text: "- 核查保护屏压板运行状态", style: {} },
+    { id: "h2", type: "heading", level: 1, text: "二、下周安排" },
+    { id: "p3", type: "paragraph", text: "开展迎峰度夏反事故演习", style: {} },
+  ],
+};
+doc.selectedId = "p1";
+const bl = doc._batchConvertListStyle({ scope: "section", listType: "ol", stripPrefix: true });
+assert.equal(bl.ok, true);
+assert.equal(bl.updatedCount, 2);
+assert.equal(doc.config.blocks[1].style.listType, "ol");
+assert.equal(doc.config.blocks[1].style.olReset, true);
+assert.equal(doc.config.blocks[1].text, "完成主变油色谱在线监测校核");
+assert.equal(doc.config.blocks[2].text, "核查保护屏压板运行状态");
+assert.equal(doc.config.blocks[4].style.listType, undefined); // 第二章节不受影响
+
+const ap = doc._insertActionPlanTable({ preset: "defect", rows: 4 });
+assert.equal(ap.ok, true);
+const apTbl = doc.config.blocks.find((b) => b.id === ap.tableId);
+assert.equal(apTbl.staticGrid.rows, 5);
+assert.equal(apTbl.staticGrid.cols, 6);
+assert.equal(Array.isArray(apTbl.staticGrid.colWidths), false);
+assert.equal(apTbl.repeatHeader, true);
+assert.equal(apTbl.autoCaption, true);
+
+// 4. 三端命令面板均收录第 41 轮 6 项新增命令
+const scrIds = scr.getScreenActionCatalog().map((x) => x.id);
+assert.ok(scrIds.includes("unwrap_container") && scrIds.includes("gen_reset_filters_btn"));
+const shIds = rpt.getSheetActionCatalog().map((x) => x.id);
+assert.ok(shIds.includes("progress_bar_col") && shIds.includes("balance_check_col"));
+const docIds = doc.getDocActionCatalog().map((x) => x.id);
+assert.ok(docIds.includes("batch_list_style") && docIds.includes("insert_action_plan_tbl"));
+
+console.log("ROUND41_NODE_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Node Round-41 test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND41_NODE_PASS" in res.stdout
+
+    # 5. 后端真导出验证：勾稽平衡公式精准求值 + 进度条文本原样导读 .xlsx
+    r_out = render_report({
+        "sheets": [{
+            "name": "勾稽与进度",
+            "rows": 3, "cols": 5,
+            "cells": {
+                "0,0": {"value": "一月"}, "0,1": {"value": "二月"}, "0,2": {"value": "合计"}, "0,3": {"value": "勾稽核查"}, "0,4": {"value": "进度"},
+                "1,0": {"value": 40}, "1,1": {"value": 60}, "1,2": {"value": 100},
+                "1,3": {"value": '=IF(ABS(SUM(A2:B2)-C2)<0.01, "✓ 平衡", SUM(A2:B2)-C2)'},
+                "1,4": {"value": "█████████░ 90.0%", "style": {"format": "text"}},
+                "2,0": {"value": 30}, "2,1": {"value": 50}, "2,2": {"value": 95},
+                "2,3": {"value": '=IF(ABS(SUM(A3:B3)-C3)<0.01, "✓ 平衡", SUM(A3:B3)-C3)'},
+                "2,4": {"value": "█████░░░░░ 50.0%", "style": {"format": "text"}},
+            },
+        }]
+    }, {})
+    xlsx_bytes = export_report_to_xlsx(r_out)
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    ws = wb.active
+    assert ws["D2"].value == "✓ 平衡"
+    assert abs(float(ws["D3"].value) - (-15.0)) < 1e-6
+    assert ws["E2"].value == "█████████░ 90.0%"
+
+    # 6. Word 原生 listType="ol" 与行动计划跟踪表 .docx / .html 双线真导出验证
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "完成主变油色谱校核", "style": {"listType": "ol", "olReset": True}},
+            {"id": "p2", "type": "paragraph", "text": "核查保护屏压板状态", "style": {"listType": "ol"}},
+            {
+                "id": "t_ap", "type": "table", "title": "缺陷整改闭环跟踪表", "autoCaption": True, "repeatHeader": True,
+                "staticGrid": {
+                    "rows": 2, "cols": 6,
+                    "colWidths": {"0": 48, "1": 236, "2": 76, "3": 92, "4": 68, "5": 88},
+                    "cells": {
+                        "0,0": {"display": "序号"}, "0,1": {"display": "事项与措施"}, "0,2": {"display": "责任人"},
+                        "0,3": {"display": "截止日期"}, "0,4": {"display": "优先级"}, "0,5": {"display": "当前状态"},
+                        "1,0": {"display": "1"}, "1,1": {"display": "冷却风扇排查"}, "1,2": {"display": "运维班组"},
+                        "1,3": {"display": "2026-12-31"}, "1,4": {"display": "高"}, "1,5": {"display": "进行中"},
+                    },
+                },
+            },
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("round41_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "完成主变油色谱校核" in xml_s and "表 1 · 缺陷整改闭环跟踪表" in xml_s and "冷却风扇排查" in xml_s
+    html_s = export_document_to_html(d_out, title="round41_doc").decode("utf-8")
+    assert "完成主变油色谱校核" in html_s and "缺陷整改闭环跟踪表" in html_s
+
+
+
