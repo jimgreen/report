@@ -15363,25 +15363,82 @@ export class SheetDesigner {
     ];
   }
 
-  /** 打开 Excel Office Tell Me 风格「操作说明与命令搜索面板 (Alt+Q / Ctrl+Shift+P)」 */
+  /** 按命令语义自动归类报表命令，便于 128+ 命令高效分类检索 */
+  _classifySheetAction(it) {
+    const id = String(it?.id || "");
+    const txt = `${id} ${it?.label || ""} ${it?.kw || ""}`.toLowerCase();
+    if (/^build_(amort|sensitivity|cashflow|oee|breakeven|dupont|eoq|tou|ar_aging)|scorecard_matrix|budget_variance|qty_price|rmb_upper|cagr_|tiered_calc|prorata_/.test(id)) return "finance";
+    if (/pivot|unpivot|groupby|cond_summary|crosstab_|group_concat|row_pct_matrix|value_counts|tag_freq|histogram|correlation_matrix|desc_stats|append_stats|append_sheets|split_by_|chunk_sheet|top_n_others|compare_sheets|build_wb_toc/.test(id)) return "pivot";
+    if (/audit|lock_policy|error_audit|data_quality|dup_audit|seq_gaps|outliers|watch_window|goal_seek|wb_stats|custom_views|balance_check/.test(id)) return "audit";
+    if (/format_|autofit_print|color_scale|pos_neg_color|quick_num_fmt|hl_by_rule|clear_fmt|clear_comments|merge_adj|progress_bar|rag_status|sheet_organizer|clone_template/.test(id)) return "format";
+    if (/clean_|del_|remove_|trim_|impute_|fill_|mask_|pad_|concat_|split_|extract_|norm_|change_case|sel_replace|reverse_|swap_|transpose_|batch_round|negate_|abs_|insert_serial|quick_filter|unhide_all|unit_convert|expand_date|formulas_to_val|toggle_abs|wrap_iferror/.test(id)) return "clean";
+    if (/_col|_cols|growth_rate|moving_avg|rank_cumsum|normalize_col|derived_share|period_compare|linear_forecast|cross_sheet_lookup|abc_pareto|quadrant_|date_diff|date_workday|date_span|weighted_|drawdown_|bollinger_|percentile_|ytd_|ema_|rolling_|clamp_|grade_bucket|quick_totals|top_bottom_n|compare_two_cols/.test(id) || /公式|派生/.test(txt)) return "formula";
+    return "clean";
+  }
+
+  /** 按分类与多词空格 AND 关键词过滤报表命令清单 */
+  filterSheetActionCatalog(query = "", cat = "all", recentIds = []) {
+    const catalog = this.getSheetActionCatalog();
+    const recentSet = new Set(Array.isArray(recentIds) ? recentIds : []);
+    const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let list = catalog.map((it) => ({ ...it, _cat: this._classifySheetAction(it) }));
+    if (cat === "recent") {
+      const order = new Map((recentIds || []).map((id, i) => [id, i]));
+      list = list.filter((it) => recentSet.has(it.id)).sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+    } else if (cat && cat !== "all") {
+      list = list.filter((it) => it._cat === cat);
+    }
+    if (tokens.length) {
+      list = list.filter((it) => {
+        const hay = `${it.id} ${it.label} ${it.kw || ""} ${it.kbd || ""}`.toLowerCase();
+        return tokens.every((tk) => hay.includes(tk));
+      });
+    }
+    return list;
+  }
+
+  /** 打开 Excel Office Tell Me 风格「增强报表命令中心 (Alt+Q / Ctrl+Shift+P)」 */
   openSheetActionPalette() {
     if (!this.sheet) return;
     const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const old = document.getElementById("sheetActionPaletteModal");
     if (old) { old.remove(); return; }
-    const catalog = this.getSheetActionCatalog();
+    const REC_KEY = "sheet_action_recent_v1";
+    const readRecent = () => {
+      try { const a = JSON.parse(localStorage.getItem(REC_KEY) || "[]"); return Array.isArray(a) ? a.slice(0, 8) : []; } catch { return []; }
+    };
+    const pushRecent = (id) => {
+      try {
+        const next = [id, ...readRecent().filter((x) => x !== id)].slice(0, 8);
+        localStorage.setItem(REC_KEY, JSON.stringify(next));
+      } catch { /* ignore */ }
+    };
+    const cats = [
+      { id: "all", label: "全部" },
+      { id: "recent", label: "最近" },
+      { id: "formula", label: "派生公式" },
+      { id: "finance", label: "财务建模" },
+      { id: "pivot", label: "透视汇总" },
+      { id: "clean", label: "数据清洗" },
+      { id: "format", label: "排版打印" },
+      { id: "audit", label: "审计保护" },
+    ];
+    const catLabelMap = Object.fromEntries(cats.map((c) => [c.id, c.label]));
+    const totalCount = this.getSheetActionCatalog().length;
+
     const mask = document.createElement("div");
     mask.id = "sheetActionPaletteModal";
     mask.className = "modal-backdrop open";
     mask.innerHTML = `
-      <div class="modal-card" style="width:520px;max-width:94vw;">
+      <div class="modal-card" style="width:580px;max-width:95vw;">
         <div class="modal-head">
-          <h3>报表命令面板 (操作说明) <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Alt+Q / Ctrl+Shift+P</span></h3>
+          <h3>报表命令中心 <span class="mono" id="sapCount" style="font-size:11px;color:var(--text-tertiary);">${totalCount}</span> <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Alt+Q / Tab切类</span></h3>
           <button type="button" class="btn btn-xs btn-ghost" id="sapClose">✕</button>
         </div>
         <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
-          <input class="ctrl-input" id="sapInp" placeholder="搜索命令（如：分档、热力、脱敏、去重、频次、分组、比对、均线、公式清单）..." />
-          <div id="sapList" style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+          <input class="ctrl-input" id="sapInp" placeholder="多词空格搜索（如：sumif 汇总、杜邦 roe、oee、布林带、去重、打印）..." />
+          <div id="sapCats" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+          <div id="sapList" style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
         </div>
       </div>`;
     document.body.appendChild(mask);
@@ -15390,22 +15447,38 @@ export class SheetDesigner {
     mask.querySelector("#sapClose").onclick = close;
 
     const inp = mask.querySelector("#sapInp");
+    const catsEl = mask.querySelector("#sapCats");
     const listEl = mask.querySelector("#sapList");
+    const countEl = mask.querySelector("#sapCount");
+    let curCat = "all";
     let curIdx = 0;
-    let filtered = catalog;
-    const execItem = (item) => { if (!item) return; close(); item.run(); };
+    let filtered = [];
+
+    const execItem = (item) => {
+      if (!item) return;
+      pushRecent(item.id);
+      close();
+      item.run();
+    };
+    const renderCats = () => {
+      catsEl.innerHTML = cats.map((c) => `
+        <button type="button" class="btn btn-xs ${c.id === curCat ? "btn-primary" : "btn-ghost"}" data-sap-cat="${c.id}" style="padding:2px 8px;font-size:11px;">${escH(c.label)}</button>`).join("");
+      catsEl.querySelectorAll("[data-sap-cat]").forEach((btn) => {
+        btn.onclick = () => { curCat = btn.dataset.sapCat; curIdx = 0; renderCats(); render(); inp.focus(); };
+      });
+    };
     const render = () => {
-      const q = String(inp.value || "").trim().toLowerCase();
-      filtered = q ? catalog.filter((it) => `${it.label} ${it.kw} ${it.kbd}`.toLowerCase().includes(q)) : catalog;
+      filtered = this.filterSheetActionCatalog(inp.value, curCat, readRecent());
+      if (countEl) countEl.textContent = `${filtered.length}/${totalCount}`;
       if (curIdx >= filtered.length) curIdx = 0;
       if (!filtered.length) {
         listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
         return;
       }
       listEl.innerHTML = filtered.map((it, i) => `
-        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-sap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;">
-          <span>${escH(it.label)}</span>
-          ${it.kbd ? `<span class="mono" style="opacity:0.75;font-size:11px;">${escH(it.kbd)}</span>` : ""}
+        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-sap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;gap:8px;">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escH(it.label)}</span>
+          <span class="mono" style="opacity:0.72;font-size:10.5px;flex-shrink:0;">${escH(it.kbd || catLabelMap[it._cat] || "")}</span>
         </button>`).join("");
       listEl.querySelectorAll("[data-sap-i]").forEach((btn) => {
         btn.onclick = () => execItem(filtered[Number(btn.dataset.sapI)]);
@@ -15415,10 +15488,19 @@ export class SheetDesigner {
     inp.addEventListener("input", () => { curIdx = 0; render(); });
     inp.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "Tab") {
+        ev.preventDefault();
+        const ci = cats.findIndex((c) => c.id === curCat);
+        curCat = cats[(ci + (ev.shiftKey ? cats.length - 1 : 1)) % cats.length].id;
+        curIdx = 0;
+        renderCats();
+        render();
+      }
       else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, filtered.length); render(); }
       else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
       else if (ev.key === "Enter") { ev.preventDefault(); execItem(filtered[curIdx]); }
     });
+    renderCats();
     render();
     setTimeout(() => inp.focus(), 10);
   }

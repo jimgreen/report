@@ -19566,24 +19566,81 @@ export class DocDesigner {
     ];
   }
 
-  /** 打开 Word Office Tell Me 风格「操作说明与命令搜索面板 (Alt+Q / Ctrl+Shift+P)」 */
+  /** 按命令语义自动归类文档命令，便于 112+ 命令高效分类检索 */
+  _classifyDocAction(it) {
+    const id = String(it?.id || "");
+    const txt = `${id} ${it?.label || ""} ${it?.kw || ""}`.toLowerCase();
+    if (/^insert_/.test(id)) return "tpl";
+    if (/^tbl_|batch_tbl_|norm_tbl_|batch_repeat_hdr/.test(id)) return "table";
+    if (/^audit_|doc_inspect|expr_inspect|doc_readability|term_consistency|dedup_paragraphs|extract_|doc_word_freq|chapter_stats|comments_summary|clear_doc_|mask_doc_|clean_dup|deep_clean|remove_all_empty/.test(id)) return "audit";
+    if (/page_setup|header_footer|doc_watermark|chapter_organizer|shift_headings|renumber_prefixes|manage_bookmarks|auto_bookmark|go_to|doc_objects|update_fields|auto_num_captions/.test(id)) return "page";
+    if (/markdown_io|export_outline|quick_parts|unlink_hyperlinks/.test(id)) return "export";
+    if (/global_|norm_|normalize_|smart_punct|cjk_space|body_indent|fullwidth|bold_lead|batch_list|batch_highlight|batch_resize|merge_broken|split_long|sort_doc|format_doc|reveal_fmt/.test(id) || /排版|字号|行距|标点/.test(txt)) return "style";
+    return "audit";
+  }
+
+  /** 按分类与多词空格 AND 关键词过滤文档命令清单 */
+  filterDocActionCatalog(query = "", cat = "all", recentIds = []) {
+    const catalog = this.getDocActionCatalog();
+    const recentSet = new Set(Array.isArray(recentIds) ? recentIds : []);
+    const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let list = catalog.map((it) => ({ ...it, _cat: this._classifyDocAction(it) }));
+    if (cat === "recent") {
+      const order = new Map((recentIds || []).map((id, i) => [id, i]));
+      list = list.filter((it) => recentSet.has(it.id)).sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+    } else if (cat && cat !== "all") {
+      list = list.filter((it) => it._cat === cat);
+    }
+    if (tokens.length) {
+      list = list.filter((it) => {
+        const hay = `${it.id} ${it.label} ${it.kw || ""} ${it.kbd || ""}`.toLowerCase();
+        return tokens.every((tk) => hay.includes(tk));
+      });
+    }
+    return list;
+  }
+
+  /** 打开 Word Office Tell Me 风格「增强文档命令中心 (Alt+Q / Ctrl+Shift+P)」 */
   openDocActionPalette() {
     if (!this.config) return;
     const old = document.getElementById("docActionPaletteModal");
     if (old) { old.remove(); return; }
-    const catalog = this.getDocActionCatalog();
+    const REC_KEY = "doc_action_recent_v1";
+    const readRecent = () => {
+      try { const a = JSON.parse(localStorage.getItem(REC_KEY) || "[]"); return Array.isArray(a) ? a.slice(0, 8) : []; } catch { return []; }
+    };
+    const pushRecent = (id) => {
+      try {
+        const next = [id, ...readRecent().filter((x) => x !== id)].slice(0, 8);
+        localStorage.setItem(REC_KEY, JSON.stringify(next));
+      } catch { /* ignore */ }
+    };
+    const cats = [
+      { id: "all", label: "全部" },
+      { id: "recent", label: "最近" },
+      { id: "tpl", label: "行业规范表" },
+      { id: "table", label: "表格工具" },
+      { id: "style", label: "排版样式" },
+      { id: "audit", label: "审校清理" },
+      { id: "page", label: "页面大纲" },
+      { id: "export", label: "导入导出" },
+    ];
+    const catLabelMap = Object.fromEntries(cats.map((c) => [c.id, c.label]));
+    const totalCount = this.getDocActionCatalog().length;
+
     const mask = document.createElement("div");
     mask.id = "docActionPaletteModal";
     mask.className = "modal-backdrop open";
     mask.innerHTML = `
-      <div class="modal-card" style="width:520px;max-width:94vw;">
+      <div class="modal-card" style="width:580px;max-width:95vw;">
         <div class="modal-head">
-          <h3>文档命令面板 (操作说明) <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Alt+Q / Ctrl+Shift+P</span></h3>
+          <h3>文档命令中心 <span class="mono" id="dapCount" style="font-size:11px;color:var(--text-tertiary);">${totalCount}</span> <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Alt+Q / Tab切类</span></h3>
           <button type="button" class="btn btn-xs btn-ghost" id="dapClose">✕</button>
         </div>
         <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
-          <input class="ctrl-input" id="dapInp" placeholder="搜索命令（如：三线表、断行、单位、日期、高亮、术语表、阅读统计）..." />
-          <div id="dapList" style="max-height:330px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+          <input class="ctrl-input" id="dapInp" placeholder="多词空格搜索（如：表格 拆分、标点 体检、水印、页眉、交接单、词频）..." />
+          <div id="dapCats" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+          <div id="dapList" style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
         </div>
       </div>`;
     document.body.appendChild(mask);
@@ -19592,22 +19649,38 @@ export class DocDesigner {
     mask.querySelector("#dapClose").onclick = close;
 
     const inp = mask.querySelector("#dapInp");
+    const catsEl = mask.querySelector("#dapCats");
     const listEl = mask.querySelector("#dapList");
+    const countEl = mask.querySelector("#dapCount");
+    let curCat = "all";
     let curIdx = 0;
-    let filtered = catalog;
-    const execItem = (item) => { if (!item) return; close(); item.run(); };
+    let filtered = [];
+
+    const execItem = (item) => {
+      if (!item) return;
+      pushRecent(item.id);
+      close();
+      item.run();
+    };
+    const renderCats = () => {
+      catsEl.innerHTML = cats.map((c) => `
+        <button type="button" class="btn btn-xs ${c.id === curCat ? "btn-primary" : "btn-ghost"}" data-dap-cat="${c.id}" style="padding:2px 8px;font-size:11px;">${esc(c.label)}</button>`).join("");
+      catsEl.querySelectorAll("[data-dap-cat]").forEach((btn) => {
+        btn.onclick = () => { curCat = btn.dataset.dapCat; curIdx = 0; renderCats(); render(); inp.focus(); };
+      });
+    };
     const render = () => {
-      const q = String(inp.value || "").trim().toLowerCase();
-      filtered = q ? catalog.filter((it) => `${it.label} ${it.kw} ${it.kbd}`.toLowerCase().includes(q)) : catalog;
+      filtered = this.filterDocActionCatalog(inp.value, curCat, readRecent());
+      if (countEl) countEl.textContent = `${filtered.length}/${totalCount}`;
       if (curIdx >= filtered.length) curIdx = 0;
       if (!filtered.length) {
         listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
         return;
       }
       listEl.innerHTML = filtered.map((it, i) => `
-        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-dap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;">
-          <span>${esc(it.label)}</span>
-          ${it.kbd ? `<span class="mono" style="opacity:0.75;font-size:11px;">${esc(it.kbd)}</span>` : ""}
+        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-dap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;gap:8px;">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.label)}</span>
+          <span class="mono" style="opacity:0.72;font-size:10.5px;flex-shrink:0;">${esc(it.kbd || catLabelMap[it._cat] || "")}</span>
         </button>`).join("");
       listEl.querySelectorAll("[data-dap-i]").forEach((btn) => {
         btn.onclick = () => execItem(filtered[Number(btn.dataset.dapI)]);
@@ -19617,10 +19690,19 @@ export class DocDesigner {
     inp.addEventListener("input", () => { curIdx = 0; render(); });
     inp.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "Tab") {
+        ev.preventDefault();
+        const ci = cats.findIndex((c) => c.id === curCat);
+        curCat = cats[(ci + (ev.shiftKey ? cats.length - 1 : 1)) % cats.length].id;
+        curIdx = 0;
+        renderCats();
+        render();
+      }
       else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, filtered.length); render(); }
       else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
       else if (ev.key === "Enter") { ev.preventDefault(); execItem(filtered[curIdx]); }
     });
+    renderCats();
     render();
     setTimeout(() => inp.focus(), 10);
   }
@@ -28454,7 +28536,7 @@ export class DocDesigner {
     blks.forEach((b) => {
       if (!b) return;
       if (b.type === "paragraph" || b.type === "heading") {
-        const hasBg = Boolean(b.style?.bg);
+        const hasBg = Boolean(b.paraBg || b.bg || b.style?.bg);
         const hasMark = typeof b.html === "string" && (/<mark\b/i.test(b.html) || /background(?:-color)?\s*:/i.test(b.html));
         if (hasBg || hasMark) paraHighlights += 1;
       } else if (b.type === "table" && b.staticGrid?.cells) {
@@ -28486,11 +28568,13 @@ export class DocDesigner {
     blks.forEach((b) => {
       if (!b) return;
       if (b.type === "paragraph" || b.type === "heading") {
-        const hasBg = Boolean(b.style?.bg);
+        const hasBg = Boolean(b.paraBg || b.bg || b.style?.bg);
         const hasMark = typeof b.html === "string" && (/<mark\b/i.test(b.html) || /background(?:-color)?\s*:/i.test(b.html));
         if (hasBg || hasMark) {
           clearedBlocks += 1;
           ops.push(() => {
+            if (b.paraBg) delete b.paraBg;
+            if (b.bg) delete b.bg;
             if (b.style && b.style.bg) delete b.style.bg;
             if (typeof b.html === "string" && b.html) {
               b.html = b.html
@@ -30156,6 +30240,7 @@ export class DocDesigner {
       const idSet = new Set(issues.map((x) => x.blockId));
       blks.forEach((b) => {
         if (b && idSet.has(b.id)) {
+          b.paraBg = "#FEF3C7";
           b.style = { ...(b.style || {}), bg: "#FEF3C7" };
         }
       });

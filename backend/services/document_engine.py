@@ -1308,6 +1308,10 @@ def _render_single_block(
     for sp_k in ("spaceBefore", "spaceAfter"):
         if sp_k in blk and blk[sp_k] == 0:
             style_extra[sp_k] = 0
+    if not style_extra.get("paraBg") and not style_extra.get("bg"):
+        _blk_st = blk.get("style")
+        if isinstance(_blk_st, dict) and _blk_st.get("bg"):
+            style_extra["paraBg"] = _blk_st["bg"]
 
     def _eval_txt(raw: str) -> str:
         t = _apply_resolved_text(raw, resolved_bindings) if resolved_bindings else raw

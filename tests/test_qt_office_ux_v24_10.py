@@ -15311,7 +15311,7 @@ scr._normalizePagesAndWidgets();
 const sb = scr.generateSplitActionGroup({ preset: "policy_dispatch", variant: "primary" });
 assert.equal(sb.ok, true);
 assert.equal(sb.menuCount, 3);
-assert.equal(sb.interactionIds.length, 2); // set_var + 自动绑定已有 ctrl_log 的 append_log
+assert.equal(sb.interactionIds.length, 4); // onClick + onMenuSelect 各绑 set_var 与 ctrl_log append_log
 const sbW = scr.widgets.find((w) => w.id === sb.widgetId);
 assert.equal(sbW.type, "ctrl_split_button");
 assert.equal(sbW.style.menuItems.length, 3);
@@ -15680,6 +15680,182 @@ console.log("ROUND69_NODE_PASS");
     assert "新能源场站重大异常升级与应急响应路径表" in xml_s and "L4 集团响应" in xml_s and "FEE2E2" in xml_s
     html_s = export_document_to_html(d_out, title="round69_doc").decode("utf-8")
     assert "新能源场站重大异常升级与应急响应路径表" in html_s and "集团应急指挥部" in html_s
+
+
+def test_round69_audit_zero_dup_methods_qt_runtime_compat_word_bg_and_palette_integration():
+    """穿透审计与整合回归守护：0重复类方法/0重复命令ID、Qt信号槽运行态兼容、Word底纹导出与清理闭环、三端命令中心分类与多词搜索"""
+    import io
+    import re
+    import subprocess
+    import zipfile
+    from backend.services.document_engine import render_document
+    from backend.services.document_export import export_document_to_docx, export_document_to_html
+
+    # 1. 静态永久守护：五大核心前端模块严禁出现重复类方法覆盖
+    skip_kw = {"if", "for", "while", "switch", "catch", "function", "else", "try"}
+    for rel in [
+        "frontend/js/designer_screen.js",
+        "frontend/js/designer_sheet.js",
+        "frontend/js/designer_doc.js",
+        "frontend/js/screen_runtime.js",
+        "frontend/js/charts.js",
+    ]:
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        methods = [m for m in re.findall(r"^  (?:async\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\([^)]*\)\s*\{", txt, re.M) if m not in skip_kw]
+        dups = sorted(set(m for m in methods if methods.count(m) > 1))
+        assert not dups, f"{rel} 存在重复类方法定义（静默覆盖风险）: {dups}"
+
+    # 2. Node 穿透验证：Qt 日历/分裂按钮信号精确匹配 + screen_runtime 向后兼容旧别名 + 三端命令中心分类/多词/最近使用 + Word高亮闭环
+    script = r"""
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = {
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+  innerHeight: 900,
+};
+globalThis.document = {
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+  createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {}, querySelectorAll: () => [], click() {} }),
+  body: { classList: { toggle() {}, contains: () => false }, appendChild() {} },
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+globalThis.CSS = { escape: (s) => String(s) };
+
+const sheetMod = await import(pathToFileURL(process.argv[1]).href);
+const docMod = await import(pathToFileURL(process.argv[2]).href);
+const screenMod = await import(pathToFileURL(process.argv[3]).href);
+const rtMod = await import(pathToFileURL(process.argv[4]).href);
+
+// A. Qt ctrl_calendar(onDateClick) & ctrl_split_button(onClick + onMenuSelect) 信号对齐校验
+const scr = new screenMod.ScreenDesigner({});
+scr.renderAll = () => {};
+scr.renderCanvas = () => {};
+scr.renderInspector = () => {};
+scr.renderLayers = () => {};
+scr.dashboard = {
+  id: 99,
+  config: {
+    canvas: { width: 1920, height: 1080 },
+    variables: [],
+    interactions: [],
+    pages: [{ name: "主屏", widgets: [{ id: "log_1", type: "ctrl_log", title: "终端", x: 0, y: 0, w: 300, h: 160 }] }],
+  },
+};
+scr._normalizePagesAndWidgets();
+const cal = scr.generateCalendarPanel({ preset: "duty_roster", bindRefresh: true });
+assert.ok(scr.dashboard.config.interactions.filter((x) => x.sourceId === cal.widgetId).every((x) => x.signal === "onDateClick"));
+
+const sp = scr.generateSplitActionGroup({ preset: "policy_dispatch" });
+const spIxs = scr.dashboard.config.interactions.filter((x) => x.sourceId === sp.widgetId);
+assert.ok(spIxs.some((x) => x.signal === "onClick" && x.slot === "set_var"));
+assert.ok(spIxs.some((x) => x.signal === "onMenuSelect" && x.slot === "set_var"));
+assert.ok(spIxs.some((x) => x.signal === "onMenuSelect" && x.slot === "append_log" && x.targetId === "log_1"));
+
+// B. screen_runtime.js 运行态旧别名向后兼容（signal:"click" + slot:"switch_page" & slot:"refresh" 均真实生效）
+let switchedTo = -1;
+let rerendered = [];
+const rt = new rtMod.ScreenRuntime({
+  dashboardId: 0,
+  interactive: true,
+  config: {
+    pages: [
+      { name: "P1", widgets: [{ id: "btn_old", type: "ctrl_button" }, { id: "kpi_old", type: "kpi" }] },
+      { name: "P2", widgets: [] },
+    ],
+    interactions: [
+      { id: "ix_old_pg", sourceId: "btn_old", signal: "click", slot: "switch_page", params: { pageIndex: 1 } },
+      { id: "ix_old_rf", sourceId: "btn_old", signal: "click", slot: "refresh", targetId: "kpi_old", params: {} },
+    ],
+  },
+  onSwitchScreenPage: (idx) => { switchedTo = idx; },
+});
+rt.rerenderWidget = (wid) => { rerendered.push(wid); };
+await rt.emit("btn_old", "onClick", { value: "go" });
+assert.equal(switchedTo, 1);
+assert.ok(rerendered.includes("kpi_old"));
+
+// C. 三端命令中心：0 重复 ID、分类胶囊筛选、多词空格 AND 联合搜索、最近使用排序
+const scrCat = scr.getScreenActionCatalog();
+assert.equal(new Set(scrCat.map((x) => x.id)).size, scrCat.length);
+assert.ok(scr.filterScreenActionCatalog("旋钮 定值", "gen").some((x) => x.id === "gen_dial_rack_panel"));
+assert.equal(scr.filterScreenActionCatalog("", "recent", ["gen_lcd_meter_strip", "gen_asset_tree_panel"])[0].id, "gen_lcd_meter_strip");
+
+const rpt = new sheetMod.SheetDesigner({});
+rpt.report = { id: 99, config: { sheets: [{ name: "S1", rows: 5, cols: 5, cells: {} }] } };
+rpt.activeSheetIdx = 0;
+const shCat = rpt.getSheetActionCatalog();
+assert.equal(new Set(shCat.map((x) => x.id)).size, shCat.length);
+assert.ok(rpt.filterSheetActionCatalog("杜邦 roe", "finance").some((x) => x.id === "build_dupont_sheet"));
+assert.ok(rpt.filterSheetActionCatalog("sumif 汇总", "pivot").some((x) => x.id === "cond_summary_sheet"));
+
+const doc = new docMod.DocDesigner({});
+doc.renderStage = () => {};
+doc.pushUndo = () => {};
+doc._pushUndo = () => {};
+doc.config = {
+  page: {},
+  blocks: [{ id: "p_bad", type: "paragraph", text: "这里缺少（右括号" }],
+};
+const docCat = doc.getDocActionCatalog();
+assert.equal(new Set(docCat.map((x) => x.id)).size, docCat.length);
+assert.ok(doc.filterDocActionCatalog("标点 体检", "audit").some((x) => x.id === "audit_paired_punct"));
+assert.ok(doc.filterDocActionCatalog("交接班", "tpl").some((x) => x.id === "insert_shift_handover_tbl"));
+
+// D. Word 标点体检标黄(paraBg+style.bg) -> _scanDocumentHighlights识别 -> _clearAllDocumentHighlights 彻底归零
+const au = doc._auditPairedPunctuation({ insertReport: false, highlightIssues: true });
+assert.equal(au.issueCount, 1);
+assert.equal(doc.config.blocks[0].paraBg, "#FEF3C7");
+assert.equal(doc._scanDocumentHighlights().paraHighlights, 1);
+const clr = doc._clearAllDocumentHighlights({ includeTables: false });
+assert.equal(clr.clearedBlocks, 1);
+assert.equal(doc.config.blocks[0].paraBg, undefined);
+assert.equal(doc.config.blocks[0].style?.bg, undefined);
+
+console.log("ROUND69_AUDIT_INTEGRATION_PASS");
+"""
+    res = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            str(ROOT / "frontend" / "js" / "designer_sheet.js"),
+            str(ROOT / "frontend" / "js" / "designer_doc.js"),
+            str(ROOT / "frontend" / "js" / "designer_screen.js"),
+            str(ROOT / "frontend" / "js" / "screen_runtime.js"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert res.returncode == 0, f"Audit integration node test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    assert "ROUND69_AUDIT_INTEGRATION_PASS" in res.stdout
+
+    # 3. 后端 Word 真导出校验：同时兼容 paraBg 与 style.bg，确保标黄段落真实导出至 .docx 与 .html
+    d_out = render_document({
+        "page": {"size": "A4", "orientation": "portrait"},
+        "blocks": [
+            {"id": "p1", "type": "paragraph", "text": "带 style.bg 高亮的段落", "style": {"bg": "#FEF3C7"}},
+            {"id": "p2", "type": "paragraph", "text": "带 paraBg 高亮的段落", "paraBg": "#FEE2E2"},
+        ],
+    }, {})
+    docx_bytes = export_document_to_docx("audit_bg_doc", d_out)
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        xml_s = zf.read("word/document.xml").decode("utf-8")
+    assert "FEF3C7" in xml_s and "FEE2E2" in xml_s
+    html_s = export_document_to_html(d_out, title="audit_bg_doc").decode("utf-8")
+    assert "#FEF3C7" in html_s and "#FEE2E2" in html_s
+
 
 
 

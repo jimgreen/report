@@ -2338,7 +2338,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 font_family=str(blk.get("fontFamily") or ""),
                 sz=sz,
                 color=col,
-                fill=_css_color_to_hex6(blk.get("paraBg") or blk.get("bg")),
+                fill=_css_color_to_hex6(blk.get("paraBg") or blk.get("bg") or (blk.get("style") or {}).get("bg")),
                 para_border=str(blk.get("paraBorder") or ""),
                 para_border_color=str(blk.get("paraBorderColor") or "CBD5E1"),
                 page_break_before=bool(blk.get("pageBreakBefore")),
@@ -2357,7 +2357,7 @@ def _build_blocks_docx(rendered: dict[str, Any], title: str) -> bytes:
                 _attach_bookmark_to_p(h_el, str(blk["bookmark"]))
         elif btype == "paragraph":
             col = _css_color_to_hex6(blk.get("color")) or "1E293B"
-            bg = _css_color_to_hex6(blk.get("paraBg") or blk.get("bg"))
+            bg = _css_color_to_hex6(blk.get("paraBg") or blk.get("bg") or (blk.get("style") or {}).get("bg"))
             sz = _px_to_half_pt(blk.get("fontSize"), 10.5)
             prefix = "• " if blk.get("listType") == "ul" else (_format_ol_prefix(ol_counter, int(blk.get("indent") or 0)) if blk.get("listType") == "ol" else (ml_prefix if blk.get("listType") == "ml" else ""))
             sb = int(float(blk["spaceBefore"]) * 15) if blk.get("spaceBefore") not in (None, "") else 80
@@ -2986,7 +2986,7 @@ def _render_html_body(rendered: dict[str, Any], title: str, for_word_doc: bool =
             parts.append("text-shadow:1px 1px 2px rgba(15,23,42,0.3)")
         if b.get("color"):
             parts.append(f"color:{html.escape(str(b['color']))}")
-        bg_use = b.get("paraBg") or b.get("bg")
+        bg_use = b.get("paraBg") or b.get("bg") or (b.get("style") or {}).get("bg")
         if bg_use:
             parts.append(f"background:{html.escape(str(bg_use))};padding:3px 7px;border-radius:3px")
         pbdr = str(b.get("paraBorder") or "")

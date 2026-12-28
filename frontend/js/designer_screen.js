@@ -3557,104 +3557,6 @@ export class ScreenDesigner {
     return { v: [...g.v], h: [...g.h] };
   }
 
-  /** 打开精确参考线管理弹窗：支持像素/百分比精确添加、一键构图预设与单条删除 */
-  openGuidesManagerModal() {
-    if (!this.dashboard?.config) return;
-    const c = this.dashboard.config.canvas || { width: 1280, height: 740 };
-    const cw = Math.max(200, Number(c.width || 1280));
-    const ch = Math.max(150, Number(c.height || 740));
-    const old = document.getElementById("biGuidesMgrModal");
-    if (old) old.remove();
-    const mask = document.createElement("div");
-    mask.id = "biGuidesMgrModal";
-    mask.className = "modal-backdrop open";
-
-    const renderBody = () => {
-      const g = (this.dashboard.config.guides = this.dashboard.config.guides || { v: [], h: [] });
-      const vList = g.v || [];
-      const hList = g.h || [];
-      mask.innerHTML = `
-        <div class="modal-card" style="width:480px;max-width:94vw;">
-          <div class="modal-head">
-            <h3>标尺参考线管理 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">(${cw}×${ch})</span></h3>
-            <button type="button" class="btn btn-xs btn-ghost" id="gmClose">✕</button>
-          </div>
-          <div class="modal-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:9px;">
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-xs" data-gm-preset="center">+ 居中十字 (50%)</button>
-              <button type="button" class="btn btn-xs" data-gm-preset="thirds">+ 三分构图 (33%/66%)</button>
-              <button type="button" class="btn btn-xs" data-gm-preset="margin24">+ 24px 安全边距</button>
-              <button type="button" class="btn btn-xs" data-gm-preset="clear" style="color:#EF4444;border-color:rgba(239,68,68,0.35);">清空全部</button>
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <select class="ctrl-select" id="gmAxis" style="width:92px;">
-                <option value="v">垂直 (X)</option>
-                <option value="h">水平 (Y)</option>
-              </select>
-              <input type="number" class="ctrl-input mono" id="gmPos" placeholder="位置数值" style="flex:1;" value="50" />
-              <select class="ctrl-select" id="gmUnit" style="width:74px;">
-                <option value="pct">%</option>
-                <option value="px">px</option>
-              </select>
-              <button type="button" class="btn btn-xs btn-primary" id="gmAddBtn">+ 添加</button>
-            </div>
-            <div style="font-size:11.5px;">
-              <div style="color:var(--text-secondary);margin-bottom:4px;">垂直参考线 X (${vList.length})</div>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
-                ${vList.length ? vList.map((val, i) => `<span class="badge mono" style="display:inline-flex;align-items:center;gap:4px;">X=${val}px <button type="button" class="btn-ghost" data-gm-del="v:${i}" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;">×</button></span>`).join("") : `<span style="color:var(--text-tertiary);">—</span>`}
-              </div>
-              <div style="color:var(--text-secondary);margin-bottom:4px;">水平参考线 Y (${hList.length})</div>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                ${hList.length ? hList.map((val, i) => `<span class="badge mono" style="display:inline-flex;align-items:center;gap:4px;">Y=${val}px <button type="button" class="btn-ghost" data-gm-del="h:${i}" style="border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;">×</button></span>`).join("") : `<span style="color:var(--text-tertiary);">—</span>`}
-              </div>
-            </div>
-          </div>
-          <div class="modal-foot" style="display:flex;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--border-subtle);">
-            <button type="button" class="btn btn-xs btn-primary" id="gmOk">完成</button>
-          </div>
-        </div>`;
-
-      const close = () => mask.remove();
-      mask.querySelector("#gmClose").onclick = close;
-      mask.querySelector("#gmOk").onclick = close;
-      mask.querySelectorAll("[data-gm-preset]").forEach((btn) => {
-        btn.onclick = () => {
-          this.applyGuidePreset(btn.dataset.gmPreset);
-          renderBody();
-        };
-      });
-      mask.querySelector("#gmAddBtn").onclick = () => {
-        const axis = mask.querySelector("#gmAxis").value;
-        const unit = mask.querySelector("#gmUnit").value;
-        const raw = Number(mask.querySelector("#gmPos").value);
-        if (!Number.isFinite(raw)) return;
-        const maxLim = axis === "v" ? cw : ch;
-        const px = Math.max(0, Math.min(maxLim, Math.round(unit === "pct" ? (maxLim * raw) / 100 : raw)));
-        this.snapshot("添加参考线");
-        const arr = axis === "v" ? g.v : g.h;
-        if (!arr.includes(px)) { arr.push(px); arr.sort((a, b) => a - b); }
-        const canvas = document.getElementById("biCanvas");
-        if (canvas) this._renderUserGuides(canvas);
-        renderBody();
-      };
-      mask.querySelectorAll("[data-gm-del]").forEach((btn) => {
-        btn.onclick = () => {
-          const [ax, idxS] = btn.dataset.gmDel.split(":");
-          const arr = ax === "v" ? g.v : g.h;
-          this.snapshot("删除参考线");
-          arr.splice(Number(idxS), 1);
-          const canvas = document.getElementById("biCanvas");
-          if (canvas) this._renderUserGuides(canvas);
-          renderBody();
-        };
-      });
-    };
-
-    mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
-    document.body.appendChild(mask);
-    renderBody();
-  }
-
   /**
    * 借鉴 Qt Layout / Figma Auto-Layout：按指定方向与固定像素间距等距重排选中组件
    * @param {"h"|"v"} axis 水平排布或垂直堆叠
@@ -5759,25 +5661,82 @@ export class ScreenDesigner {
     ];
   }
 
-  /** 打开 Qt Creator / Office Tell Me 风格「大屏设计器命令搜索面板 (Ctrl+Shift+P / Alt+Q)」 */
+  /** 按命令语义自动归类大屏命令，便于 120+ 命令高效分类检索 */
+  _classifyScreenAction(it) {
+    const id = String(it?.id || "");
+    const txt = `${id} ${it?.label || ""} ${it?.kw || ""}`.toLowerCase();
+    if (/^gen_|wrap_dialog|wrap_tabs|wrap_group_box|gen_/.test(id)) return "gen";
+    if (/^pg_|page_|batch_create_pages|sync_shared_chrome|z_tab|normalize_z|batch_lock|unlock_all|lock_bg|show_all_hidden|locator|batch_rename|rename_obj|auto_objname|auto_tab/.test(id)) return "page";
+    if (/var_|vars_|wire_|timing_policy|batch_refresh|rebind_|sync_data|alert_rules|export_wiring/.test(id)) return "wire";
+    if (/recolor|card_chrome|font_|skin_|reset_colors|sync_style|watermark|backdrop|palette|chart_opts|unit_format|replace_url/.test(id)) return "style";
+    if (/audit|cleanup|export_|snippet_io|page_tpl_io|texts_i18n|fix_naming|find_replace|bulk_table/.test(id)) return "audit";
+    if (/align|distribute|grid|form_layout|stack_|center_|dock_|fill_canvas|mirror_|scale_|stretch_|fit_canvas|rescale_|reflow_|snap_grid|unify_size|batch_transform|ratio_|adjust_size|guides|duplicate_array|morph_|select_similar|unwrap_|fix_out_of_bounds|sort_slots/.test(id) || /布局|对齐|缩放|参考线|阵列/.test(txt)) return "layout";
+    return "audit";
+  }
+
+  /** 按分类与多词空格 AND 关键词过滤大屏命令清单 */
+  filterScreenActionCatalog(query = "", cat = "all", recentIds = []) {
+    const catalog = this.getScreenActionCatalog();
+    const recentSet = new Set(Array.isArray(recentIds) ? recentIds : []);
+    const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let list = catalog.map((it) => ({ ...it, _cat: this._classifyScreenAction(it) }));
+    if (cat === "recent") {
+      const order = new Map((recentIds || []).map((id, i) => [id, i]));
+      list = list.filter((it) => recentSet.has(it.id)).sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+    } else if (cat && cat !== "all") {
+      list = list.filter((it) => it._cat === cat);
+    }
+    if (tokens.length) {
+      list = list.filter((it) => {
+        const hay = `${it.id} ${it.label} ${it.kw || ""} ${it.kbd || ""}`.toLowerCase();
+        return tokens.every((tk) => hay.includes(tk));
+      });
+    }
+    return list;
+  }
+
+  /** 打开 Qt Creator / Office Tell Me 风格「大屏设计器增强命令中心 (Ctrl+Shift+P / Alt+Q)」 */
   openScreenActionPalette() {
     if (!this.dashboard) return;
     const escH = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const old = document.getElementById("biActionPaletteModal");
     if (old) { old.remove(); return; }
-    const catalog = this.getScreenActionCatalog();
+    const REC_KEY = "bi_action_recent_v1";
+    const readRecent = () => {
+      try { const a = JSON.parse(localStorage.getItem(REC_KEY) || "[]"); return Array.isArray(a) ? a.slice(0, 8) : []; } catch { return []; }
+    };
+    const pushRecent = (id) => {
+      try {
+        const next = [id, ...readRecent().filter((x) => x !== id)].slice(0, 8);
+        localStorage.setItem(REC_KEY, JSON.stringify(next));
+      } catch { /* ignore */ }
+    };
+    const cats = [
+      { id: "all", label: "全部" },
+      { id: "recent", label: "最近" },
+      { id: "gen", label: "组件模板" },
+      { id: "layout", label: "布局对齐" },
+      { id: "style", label: "样式皮肤" },
+      { id: "wire", label: "交互变量" },
+      { id: "page", label: "页面图层" },
+      { id: "audit", label: "审校导出" },
+    ];
+    const catLabelMap = Object.fromEntries(cats.map((c) => [c.id, c.label]));
+    const totalCount = this.getScreenActionCatalog().length;
+
     const mask = document.createElement("div");
     mask.id = "biActionPaletteModal";
     mask.className = "modal-backdrop open";
     mask.innerHTML = `
-      <div class="modal-card" style="width:520px;max-width:94vw;">
+      <div class="modal-card" style="width:580px;max-width:95vw;">
         <div class="modal-head">
-          <h3>大屏命令面板 <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Ctrl+Shift+P / Alt+Q</span></h3>
+          <h3>大屏命令中心 <span class="mono" id="bapCount" style="font-size:11px;color:var(--text-tertiary);">${totalCount}</span> <span class="mono" style="font-size:11px;color:var(--text-tertiary);">Ctrl+Shift+P / Tab切类</span></h3>
           <button type="button" class="btn btn-xs btn-ghost" id="bapClose">✕</button>
         </div>
         <div class="modal-body" style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
-          <input class="ctrl-input" id="bapInp" placeholder="输入命令关键词（如：换色、弹窗、字号、宫格、变量、说明书）..." />
-          <div id="bapList" style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+          <input class="ctrl-input" id="bapInp" placeholder="多词空格搜索（如：旋钮 定值、页签、水印、变量、对齐）..." />
+          <div id="bapCats" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
+          <div id="bapList" style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
         </div>
       </div>`;
     document.body.appendChild(mask);
@@ -5786,27 +5745,38 @@ export class ScreenDesigner {
     mask.querySelector("#bapClose").onclick = close;
 
     const inp = mask.querySelector("#bapInp");
+    const catsEl = mask.querySelector("#bapCats");
     const listEl = mask.querySelector("#bapList");
+    const countEl = mask.querySelector("#bapCount");
+    let curCat = "all";
     let curIdx = 0;
-    let filtered = catalog;
+    let filtered = [];
 
     const execItem = (item) => {
       if (!item) return;
+      pushRecent(item.id);
       close();
       item.run();
     };
+    const renderCats = () => {
+      catsEl.innerHTML = cats.map((c) => `
+        <button type="button" class="btn btn-xs ${c.id === curCat ? "btn-primary" : "btn-ghost"}" data-bap-cat="${c.id}" style="padding:2px 8px;font-size:11px;">${escH(c.label)}</button>`).join("");
+      catsEl.querySelectorAll("[data-bap-cat]").forEach((btn) => {
+        btn.onclick = () => { curCat = btn.dataset.bapCat; curIdx = 0; renderCats(); render(); inp.focus(); };
+      });
+    };
     const render = () => {
-      const q = String(inp.value || "").trim().toLowerCase();
-      filtered = q ? catalog.filter((it) => `${it.label} ${it.kw} ${it.kbd}`.toLowerCase().includes(q)) : catalog;
+      filtered = this.filterScreenActionCatalog(inp.value, curCat, readRecent());
+      if (countEl) countEl.textContent = `${filtered.length}/${totalCount}`;
       if (curIdx >= filtered.length) curIdx = 0;
       if (!filtered.length) {
         listEl.innerHTML = `<div style="padding:14px;text-align:center;color:var(--text-tertiary);font-size:12px;">—</div>`;
         return;
       }
       listEl.innerHTML = filtered.map((it, i) => `
-        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-bap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;">
-          <span>${escH(it.label)}</span>
-          ${it.kbd ? `<span class="mono" style="opacity:0.75;font-size:11px;">${escH(it.kbd)}</span>` : ""}
+        <button type="button" class="btn btn-xs ${i === curIdx ? "btn-primary" : "btn-ghost"}" data-bap-i="${i}" style="justify-content:space-between;padding:5px 8px;text-align:left;width:100%;gap:8px;">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escH(it.label)}</span>
+          <span class="mono" style="opacity:0.72;font-size:10.5px;flex-shrink:0;">${escH(it.kbd || catLabelMap[it._cat] || "")}</span>
         </button>`).join("");
       listEl.querySelectorAll("[data-bap-i]").forEach((btn) => {
         btn.onclick = () => execItem(filtered[Number(btn.dataset.bapI)]);
@@ -5816,10 +5786,19 @@ export class ScreenDesigner {
     inp.addEventListener("input", () => { curIdx = 0; render(); });
     inp.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") { ev.preventDefault(); close(); }
+      else if (ev.key === "Tab") {
+        ev.preventDefault();
+        const ci = cats.findIndex((c) => c.id === curCat);
+        curCat = cats[(ci + (ev.shiftKey ? cats.length - 1 : 1)) % cats.length].id;
+        curIdx = 0;
+        renderCats();
+        render();
+      }
       else if (ev.key === "ArrowDown") { ev.preventDefault(); curIdx = (curIdx + 1) % Math.max(1, filtered.length); render(); }
       else if (ev.key === "ArrowUp") { ev.preventDefault(); curIdx = (curIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
       else if (ev.key === "Enter") { ev.preventDefault(); execItem(filtered[curIdx]); }
     });
+    renderCats();
     render();
     setTimeout(() => inp.focus(), 10);
   }
@@ -6533,10 +6512,11 @@ export class ScreenDesigner {
   }
 
   /** 打开「选中组件 N×M 等距阵列克隆」参数弹窗 */
-  openDuplicateArrayModal() {
-    const srcId = this.selectedId || [...(this.multiSelected || [])][0];
-    const src = (this.widgets || []).find((w) => w.id === srcId);
+  openDuplicateArrayModal(baseWidget = null) {
+    const srcId = baseWidget?.id || this.selectedId || [...(this.multiSelected || [])][0];
+    const src = baseWidget || (this.widgets || []).find((w) => w.id === srcId);
     if (!src) { showToast("请先选中一个母版组件", "info"); return; }
+    if (baseWidget && baseWidget.id) this.selectedId = baseWidget.id;
     const old = document.getElementById("biDupArrayModal");
     if (old) old.remove();
     const mask = document.createElement("div");
@@ -16743,7 +16723,7 @@ export class ScreenDesigner {
     interactions.push({
       id: ixVar,
       sourceId: wid,
-      signal: "onChange",
+      signal: "onDateClick",
       slot: "set_var",
       targetId: "",
       params: { varName: tpl.varName, value: "{{event.value}}" },
@@ -16757,7 +16737,7 @@ export class ScreenDesigner {
       interactions.push({
         id: ixRef,
         sourceId: wid,
-        signal: "onChange",
+        signal: "onDateClick",
         slot: "refresh_widget",
         targetId: targets[0] || "",
         params: { targets },
@@ -16891,31 +16871,33 @@ export class ScreenDesigner {
 
     const interactions = (cfg.interactions = Array.isArray(cfg.interactions) ? cfg.interactions : []);
     const ixIds = [];
-    const ixVar = uid("ix_spvar");
-    interactions.push({
-      id: ixVar,
-      sourceId: wid,
-      signal: "onClick",
-      slot: "set_var",
-      targetId: "",
-      params: { varName: tpl.varName, value: "{{event.value}}" },
-    });
-    ixIds.push(ixVar);
-
-    // 若同页已装配 ctrl_log 终端，自动附加一条 append_log 回显连线
     const logWidget = widgets.find((w) => w.type === "ctrl_log");
-    if (logWidget) {
-      const ixLog = uid("ix_splog");
+    ["onClick", "onMenuSelect"].forEach((sig) => {
+      const ixVar = uid("ix_spvar");
       interactions.push({
-        id: ixLog,
+        id: ixVar,
         sourceId: wid,
-        signal: "onClick",
-        slot: "append_log",
-        targetId: logWidget.id,
-        params: { text: `[${tpl.title}] 已触发动作: {{event.label}}`, level: "info" },
+        signal: sig,
+        slot: "set_var",
+        targetId: "",
+        params: { varName: tpl.varName, value: "{{event.value}}" },
       });
-      ixIds.push(ixLog);
-    }
+      ixIds.push(ixVar);
+
+      // 若同页已装配 ctrl_log 终端，自动附加 append_log 回显连线
+      if (logWidget) {
+        const ixLog = uid("ix_splog");
+        interactions.push({
+          id: ixLog,
+          sourceId: wid,
+          signal: sig,
+          slot: "append_log",
+          targetId: logWidget.id,
+          params: { text: `[${tpl.title}] 已触发动作: {{event.label}}`, level: "info" },
+        });
+        ixIds.push(ixLog);
+      }
+    });
 
     this.selectedId = wid;
     this.multiSelected = new Set([wid]);
@@ -18001,40 +17983,6 @@ export class ScreenDesigner {
     this.multiSelected = new Set([baseW.id, ...createdRootIds]);
     this.renderAll?.();
     return { totalCells, createdRootIds, createdCount };
-  }
-
-  /** 弹出全选择题「矩阵阵列克隆」配置窗 */
-  openDuplicateArrayModal(baseWidget = null) {
-    const w = baseWidget || this.selectedWidget;
-    if (!w) { showToast("请先选中要阵列克隆的基准组件", "info"); return; }
-    const countOpts = (max) => Array.from({ length: max }, (_, i) => ({ value: String(i + 1), label: `${i + 1}` }));
-    const gapOpts = [
-      { value: "0", label: "0 px（紧贴）" },
-      { value: "8", label: "8 px" },
-      { value: "12", label: "12 px（推荐）" },
-      { value: "16", label: "16 px" },
-      { value: "24", label: "24 px" },
-    ];
-    openQuickFormModal({
-      title: `矩阵阵列克隆：${String(w.title || w.type).slice(0, 16)}`,
-      okText: "生成阵列",
-      fields: [
-        { name: "rows", label: "行数 (R)", type: "select", value: "2", options: countOpts(6) },
-        { name: "cols", label: "列数 (C)", type: "select", value: "3", options: countOpts(8) },
-        { name: "gapX", label: "水平间距", type: "select", value: "12", options: gapOpts },
-        { name: "gapY", label: "垂直间距", type: "select", value: "12", options: gapOpts },
-      ],
-      onConfirm: (vals) => {
-        const res = this.duplicateWidgetArray(w, {
-          rows: Number(vals.rows || 1),
-          cols: Number(vals.cols || 2),
-          gapX: Number(vals.gapX ?? 12),
-          gapY: Number(vals.gapY ?? 12),
-        });
-        if (res) showToast(`已生成 ${vals.rows}×${vals.cols} 矩阵阵列（新增 ${res.createdRootIds.length} 组）`, "ok");
-        else showToast("行列乘积须在 2 ~ 48 之间", "info");
-      },
-    });
   }
 
   /**

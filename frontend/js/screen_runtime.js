@@ -953,8 +953,16 @@ export class ScreenRuntime {
         }
       }
     }
+    const normSig = (s) => {
+      const k = String(s || "").trim();
+      if (k === "click") return "onClick";
+      if (k === "change") return "onChange";
+      if (k === "dblclick") return "onDblClick";
+      return k;
+    };
+    const normEmitted = normSig(signalName);
     const rules = (this.config.interactions || []).filter(
-      (r) => r && r.enabled !== false && r.sourceId === sourceId && r.signal === signalName
+      (r) => r && r.enabled !== false && r.sourceId === sourceId && normSig(r.signal) === normEmitted
     );
     if (!rules.length) return;
 
@@ -991,7 +999,12 @@ export class ScreenRuntime {
   }
 
   async _execSlot(rule, payload) {
-    const slot = rule.slot;
+    const rawSlot = String(rule.slot || "").trim();
+    const slot = rawSlot === "switch_page"
+      ? "switch_screen_page"
+      : rawSlot === "refresh"
+        ? "refresh_widget"
+        : rawSlot;
     const p = rule.params || {};
     const targetId = rule.targetId || "";
 
