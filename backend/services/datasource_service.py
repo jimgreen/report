@@ -1738,8 +1738,9 @@ def test_datasource_connection(ds_type: str, config: dict[str, Any]) -> dict[str
         db_path = _resolve_sqlite_path(config.get("path", ""))
         if not db_path.exists():
             return {"ok": False, "message": f"SQLite 文件不存在: {db_path}"}
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
         try:
+            conn.execute("PRAGMA busy_timeout = 10000")
             tables = [
                 r[0]
                 for r in conn.execute(
@@ -2012,8 +2013,9 @@ def inspect_datasource_schema(ds_id: int) -> dict[str, Any]:
         db_path = _resolve_sqlite_path(config.get("path", ""))
         if not db_path.exists():
             return {"tables": []}
-        sconn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        sconn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
         try:
+            sconn.execute("PRAGMA busy_timeout = 10000")
             tables_info = []
             tbl_rows = sconn.execute(
                 "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -2578,9 +2580,10 @@ def execute_dataset_by_record(
                 db_path = _resolve_sqlite_path(source_cfg.get("path", ""))
                 if not db_path.exists():
                     raise FileNotFoundError(f"SQLite 数据库文件不存在: {db_path}")
-                sconn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
+                sconn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=10.0)
                 sconn.row_factory = sqlite3.Row
                 try:
+                    sconn.execute("PRAGMA busy_timeout = 10000")
                     try:
                         cur = sconn.execute(pushed_sql if was_pushed else sql, pushed_params if was_pushed else bound_params)
                         fields = [d[0] for d in (cur.description or [])]
@@ -3430,8 +3433,9 @@ def apply_writeback_updates(
         target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if (src_row and src_cfg.get("path")) else get_sample_db_path()
         if Path(target_path).resolve() == get_meta_db_path().resolve():
             raise ValueError("安全策略拦截：禁止将平台系统元数据库 (report.db) 作为业务填报写回目标")
-        conn = sqlite3.connect(str(target_path), timeout=15.0)
+        conn = sqlite3.connect(str(target_path), timeout=15.0, isolation_level="IMMEDIATE")
         try:
+            conn.execute("PRAGMA busy_timeout = 15000")
             valid_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
             if not valid_cols or pk_field not in valid_cols:
                 raise ValueError(f"目标表 '{table}' 或主键 '{pk_field}' 不存在")
@@ -3662,8 +3666,9 @@ def rollback_writeback_batch(batch_id: str, datasource_id: int | None = None) ->
             ext_conn_pool.release(pool_key, econn, protocol, driver_name, healthy=healthy)
     else:
         target_path = _resolve_sqlite_path(src_cfg.get("path", "")) if src_cfg.get("path") else get_sample_db_path()
-        conn = sqlite3.connect(str(target_path), timeout=15.0)
+        conn = sqlite3.connect(str(target_path), timeout=15.0, isolation_level="IMMEDIATE")
         try:
+            conn.execute("PRAGMA busy_timeout = 15000")
             for it in items:
                 tbl = str(it["table_name"] or "")
                 pk_f = str(it["pk_field"] or "id")
@@ -3796,8 +3801,9 @@ def import_uploaded_file_as_dataset(
         col_types.append("REAL" if (has_val and is_num) else "TEXT")
 
     sample_path = get_sample_db_path()
-    sconn = sqlite3.connect(str(sample_path), timeout=15.0)
+    sconn = sqlite3.connect(str(sample_path), timeout=15.0, isolation_level="IMMEDIATE")
     try:
+        sconn.execute("PRAGMA busy_timeout = 15000")
         cols_ddl = ", ".join(f'"{c}" {t}' for c, t in zip(safe_cols, col_types))
         sconn.execute(f'CREATE TABLE "{tbl_name}" ({cols_ddl})')
         placeholders = ", ".join("?" for _ in safe_cols)
@@ -3892,8 +3898,9 @@ def apply_master_detail_writeback(
     import uuid as _uuid
     batch_id = f"wb_md_{int(time.time() * 1000)}_{_uuid.uuid4().hex[:6]}"
     hist_entries: list[tuple[str, str, str, str, str, str, str]] = []
-    conn = sqlite3.connect(str(target_path), timeout=15.0)
+    conn = sqlite3.connect(str(target_path), timeout=15.0, isolation_level="IMMEDIATE")
     try:
+        conn.execute("PRAGMA busy_timeout = 15000")
         m_cols_list = [r[1] for r in conn.execute(f'PRAGMA table_info("{m_table}")').fetchall()]
         m_cols = set(m_cols_list)
         if not m_cols or m_pk not in m_cols:

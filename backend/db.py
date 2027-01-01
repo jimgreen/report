@@ -429,7 +429,7 @@ def close_cached_meta_conns(target_path: str | None = None) -> None:
 
 
 def _open_meta_sqlite_conn(cur_path: str) -> sqlite3.Connection:
-    conn = sqlite3.connect(cur_path, timeout=15.0, check_same_thread=False)
+    conn = sqlite3.connect(cur_path, timeout=15.0, check_same_thread=False, isolation_level="IMMEDIATE")
     conn.row_factory = sqlite3.Row
     need_wal = cur_path not in _WAL_READY_PATHS
     if need_wal:
@@ -642,6 +642,13 @@ def get_meta_conn() -> Iterator[sqlite3.Connection]:
     for sc in swept:
         try:
             sc.close()
+        except Exception:
+            pass
+    if swept and conn is not None:
+        # 周期性回收死连接后轻量推进 WAL 截断，防止 report.db-wal 长期膨胀
+        try:
+            if not conn.in_transaction:
+                conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
         except Exception:
             pass
     # 原子校验本地缓存连接是否仍有效并注册为 in-use，防止并发 close_cached_meta_conns 跨线程关闭
