@@ -2610,14 +2610,28 @@ function initScadaShellControls() {
       sidebar.classList.toggle("is-open", mode === "floating" && floatOpen && !hidden);
 
       modeSeg?.querySelectorAll("[data-sb-mode]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.sbMode === mode);
+        const act = b.dataset.sbMode === mode;
+        b.classList.toggle("active", act);
+        b.classList.toggle("is-active", act);
       });
+      const lang = document.documentElement.lang || "zh-CN";
+      const rptSbTxt = lang === "en-US"
+        ? { floating: "Float", docked: "Dock", hide: "Hide sidebar", show: "Show sidebar" }
+        : (lang === "ru-RU"
+          ? { floating: "Поверх", docked: "Встр.", hide: "Скрыть панель", show: "Показать панель" }
+          : { floating: "悬浮", docked: "内嵌", hide: "隐藏左栏", show: "展开左栏" });
+      const fl = modeSeg?.querySelector('[data-rpt-sb-lbl="floating"]');
+      const dl = modeSeg?.querySelector('[data-rpt-sb-lbl="docked"]');
+      if (fl) fl.textContent = rptSbTxt.floating;
+      if (dl) dl.textContent = rptSbTxt.docked;
+      if (hideBtn) { hideBtn.title = rptSbTxt.hide; hideBtn.setAttribute("aria-label", rptSbTxt.hide); }
       if (resizer) {
         resizer.setAttribute("aria-expanded", String(!hidden));
         resizer.textContent = hidden ? "›" : "‹";
       }
       const isVisible = mode === "docked" ? !hidden : floatOpen && !hidden;
       topToggleBtn?.classList.toggle("is-active", isVisible);
+      if (topToggleBtn) topToggleBtn.title = isVisible ? rptSbTxt.hide : rptSbTxt.show;
 
       localStorage.setItem(W_KEY, String(lastW));
       localStorage.setItem(M_KEY, mode);
@@ -2628,6 +2642,9 @@ function initScadaShellControls() {
       }
     };
     applyState();
+    if (typeof MutationObserver === "function") {
+      new MutationObserver(() => applyState()).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+    }
 
     // 切换悬浮 / 内嵌模式
     modeSeg?.addEventListener("click", (e) => {

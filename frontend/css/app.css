@@ -13641,3 +13641,86 @@ td.is-cell-editable:hover {
   box-shadow: inset 0 0 0 1.5px var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
+
+
+/* ==================== 全平台统一左侧栏规范覆盖层（对标 FES） ==================== */
+#btnTopbarSidebarToggle {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  min-height: 28px !important;
+  padding: 0 !important;
+  border-radius: 6px !important;
+}
+#workbenchSidebar .sidebar-mode-bar.ui-sidebar-bar {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  padding: 6px 8px 8px !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.25)) 65%, transparent) !important;
+}
+#workbenchSidebar .ui-sidebar-mode-seg {
+  display: inline-flex !important;
+  gap: 2px !important;
+  padding: 2px !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: color-mix(in srgb, var(--text-primary, #f8fafc) 8%, transparent) !important;
+}
+#workbenchSidebar .ui-sidebar-mode-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 7px !important;
+  border: 0 !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: var(--sidebar-text, inherit) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  opacity: 0.76;
+  cursor: pointer;
+}
+#workbenchSidebar .ui-sidebar-mode-btn:hover { opacity: 1; }
+#workbenchSidebar .ui-sidebar-mode-btn.active,
+#workbenchSidebar .ui-sidebar-mode-btn.is-active {
+  background: var(--accent, #38bdf8) !important;
+  color: var(--accent-contrast, #04131e) !important;
+  opacity: 1;
+}
+#workbenchSidebar #btnSidebarHide.ui-sidebar-hide-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  min-height: 24px !important;
+  padding: 0 !important;
+  border-radius: 6px !important;
+  border: 1px solid color-mix(in srgb, var(--border-color, rgba(148, 163, 184, 0.28)) 70%, transparent) !important;
+  background: transparent !important;
+  color: var(--sidebar-text, inherit) !important;
+  opacity: 0.78;
+}
+#workbenchSidebar .side-title {
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.05em !important;
+  padding: 10px 10px 4px !important;
+}
+#workbenchSidebar .nav {
+  min-height: 34px !important;
+  height: 34px !important;
+  padding: 0 10px !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  font-size: 12.5px !important;
+}
+#workbenchSidebar {
+  scrollbar-width: thin !important;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent !important;
+}
