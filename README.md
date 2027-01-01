@@ -1,6 +1,6 @@
 # Report v24.8
 
-> 基于 **Python + FastAPI + SQLite3** 的全离线企业级 **报表 · BI 大屏 · 动态文档 · 快速建站** 四端一体化设计平台，内置 **DeepSeek V3/R1 专业 AI 控制台（≥50 人真并发隔离 + CV v2/VLM 独立视觉通道三端识图解构）**、**开包即用双轨离线快速建站（30 秒小白向导 + 门户区块页 + 安全加固全栈发布包）**、**126 种开源高评价可视化组件（TradingView / echarts-stat / Dagre / SCADA / HLS）**、**类 Excel/Word 深度高保真表单与文档编辑器**、**Qt Designer 级大屏编辑器与 7×24 防泄漏运行态** 及 **百倍提速标准 MCP Server v22.3.0（126/126 组件全覆盖）**。  
+> 基于 **Python + FastAPI + SQLite3** 的全离线企业级 **报表 · BI 大屏 · 动态文档 · 快速建站** 四端一体化设计平台，内置 **DeepSeek V3/R1 专业 AI 控制台（≥50 人真并发隔离 + CV v2/VLM 独立视觉通道三端识图解构）**、**开包即用双轨离线快速建站（30 秒小白向导 + 门户区块页 + 安全加固全栈发布包）**、**126 种开源高评价可视化组件（TradingView / echarts-stat / Dagre / SCADA / HLS）**、**Qt / Excel / Word 三端深度设计器与 361-action 统一命令面板**、**按天运行日志与 90 天留存告警治理** 及 **零依赖标准库 MCP Server v22.3.0（`2026-07-28` 无状态协议）**。  
 > 坚持 **零 Java、零 MySQL、零 Node 构建、零外部 CDN**，单命令开箱即用，断网内网完整运行与导出。
 
 ---
@@ -9,12 +9,13 @@
 
 | 维度 | 当前规模（v24.8） |
 |---|---|
-| **四大可视化引擎** | 表单设计器（类 Excel） + 大屏设计器（BI/GIS/3D/Qt Designer 级布局与属性编辑/精装皮肤/照片一键建屏/待绑数据批量关联） + 文档设计器（类 Word） + **网站设计器（3 秒快速建站 + Docker 容器化打包）** |
+| **四大可视化引擎** | 表单设计器（类 Excel，含财务/排产/统计分析增强） + 大屏设计器（BI/GIS/3D/Qt Designer 级布局与信号槽运行态兼容/精装皮肤/照片一键建屏/待绑数据批量关联） + 文档设计器（类 Word，含标点体检与高亮底纹导出清理闭环） + **网站设计器（3 秒快速建站 + Docker 容器化打包）**；三端共享 **361-action 统一命令面板**（分类筛选、多词 AND 搜索、最近使用、零重复类方法与零重复命令 ID） |
 | **全平台组件与装饰体系** | **118+ 类核心注册组件（100% 达标 ≥4 次真实案例覆盖）**（含 v23 7 类精装复合微件） + **16 种纯 SVG 科技装饰与顶栏** + **6 套成套精装皮肤** + **8 大类 151 种三端共享矢量形状** |
 | **开箱示范库与行业场景** | **7 套开箱示范库**（81 个语义数据集）× **14 大应用场景** × **185+ 套大屏（含 4 套 v23 旗舰精装示范屏）/ 53 套表单 / 53 套文档 / 6 套示范网站** |
 | **专业 AI 控制台与照片解构** | DeepSeek V3/R1 + MCP Agent Harness + **AI 照片一键解构大屏模板**（Pillow 真实 CV 柔化底图/主体裁切/12MB 限流/非阻塞线程池/待绑数据一键批量关联），**实测 60 人真并发 0 冲突** |
 | **独立全栈站与跨环境迁移** | 独立站内置 `403` 敏感目录防护、8 线程并发查数、SSRF 防护、可选 `--allow-write` 受控写回、精装皮肤渲染及 `Dockerfile`/`docker-compose.yml`；`.rpkg.zip` 全量涵盖数据源/API/模板/网站/上传资产 |
-| **标准 MCP Server** | **v22.3.0**（Streamable HTTP + STDIO）：**16 模块 61 项工具**（同步 7 类 v23 复合微件、6 套精装皮肤与 16 种 SVG 装饰）/ 11 静态资源 / 6 资源模板 / 6 Prompts / 9 项高危二次确认；**连接池 + 异步批量审计 + STDIO 极速冷启，HTTP 1.6~12 ms / STDIO 245 ms 极速响应** |
+| **标准 MCP Server** | **v22.3.0**（零依赖标准库 JSON-RPC 2.0，升级至 **`2026-07-28` 无状态协议**，支持 `server/discover` 并兼容 `2025-11-25`~`2024-11-05`，Streamable HTTP + STDIO）：**16 模块 65 项工具**（61 项核心业务工具 + 4 项按天运行日志治理工具）/ 11 静态资源 / 6 资源模板 / 6 Prompts / 9 项高危二次确认；**连接池 + 异步批量审计 + STDIO 极速冷启，HTTP 1.6~12 ms / STDIO 245 ms 极速响应** |
+| **运维日志与后台托管** | **按天 `.log` 运行日志系统**（`backend/services/runtime_log.py`，默认 **90 天留存**自动清理，覆盖调度/报表/文档/公式/时序采集/边缘同步告警，内置 `/runtime-logs` 独立查看页）；Web（`18085`）、打印桥（`18099`）与独立导出站（`8088`）全面支持**后台脱离终端运行** |
 | **全离线 A4 使用说明书** | **14 章 · 70 节 · 169 张零超宽真机实景图**（支持在线 A4 打印、Base64 离线单文件 HTML、零越界矢量 A4 PDF） |
 | **工程质量保障** | **165+ 项全量自动化测试**（含 118 组件覆盖门禁、MCP 性能/强一致审计、独立站安全/容器化/皮肤、迁移包全资产往返、60 人 AI 并发压测与说明书零无图门禁） |
 
@@ -76,9 +77,10 @@
 - **Qt 专业交互控件与工程机制**：涵盖多列属性树表、旋转旋钮、双滑块、分割菜单按钮、月历排班、双列穿梭框、属性键值表、底部状态栏、手风琴抽屉、可停靠面板、多步向导与多子窗工作区（MDI），支持 `F4` 信号槽连线、状态机安全联锁、动作中心快捷键、输入掩码校验与前端代理筛选。
 - **8 大类 151 种三端共享矢量形状**：大屏/表单左栏 **6 列高密度小图标懒渲染面板**（`24px` 按钮 / `15×13px` 图标），文档 Ribbon **8 列紧凑浮窗**与右键「更改形状 (151种)」，DOCX 原生 `<wps:wsp>` 可编辑形状与 PDF 真矢量导出。
 
-### 三、类 Excel 表单设计器与类 Word 文档设计器
-- **类 Excel 表格报表设计器**：右键集成悬浮工具栏、250+ 行窗口化虚拟滚动、二级分组小计、交叉透视、条件图标集、安全沙箱 Python 公式（`=PY(...)` / `=PY:`）、票据套打（`=RMBUPPER()` / 离线 Code128 与 QR 二维码）、单元格内嵌组件跨格拖拽迁移及主子表在线填报事务写回/撤销。
-- **类 Word 动态文档设计器**：支持 `.docx` / `.wps` 红头母版无损注入、四大上下文顶栏自动显隐（表设计/表布局/图片格式/图形格式）、Word 级静态表体系（自由拖拽、拆分单元格、二/三分斜线表头、A1 公式），纯 Python 原生导出 **DOCX / WPS / DOC / 矢量中文 PDF / 国家标准 OFD（GB/T 33190-2016）/ HTML**。
+### 三、类 Excel 表单设计器、类 Word 文档设计器与 361-Action 统一命令面板
+- **类 Excel 表格报表设计器**：右键集成悬浮工具栏、250+ 行窗口化虚拟滚动、二级分组小计、交叉透视、条件图标集、安全沙箱 Python 公式（`=PY(...)` / `=PY:`）、票据套打（`=RMBUPPER()` / 离线 Code128 与 QR 二维码）、单元格内嵌组件跨格拖拽迁移、主子表在线填报事务写回/撤销，以及分时电价、账龄、杜邦分析、EOQ/ROP、OEE、盈亏平衡、条件汇总（SUMIF/SUMIFS）等专业模板与计算增强。
+- **类 Word 动态文档设计器**：支持 `.docx` / `.wps` 红头母版无损注入、四大上下文顶栏自动显隐（表设计/表布局/图片格式/图形格式）、Word 级静态表体系（自由拖拽、拆分/合并表格、排序/筛选、二/三分斜线表头、A1 公式）、标点体检/词频统计及底纹高亮（`paraBg`/`style.bg`）真导出与一键清理闭环，纯 Python 原生导出 **DOCX / WPS / DOC / 矢量中文 PDF / 国家标准 OFD（GB/T 33190-2016）/ HTML**。
+- **三端统一 361-Action 命令面板与 Qt 运行态对齐**：大屏（Qt）、表单（Excel）、文档（Word）三端共享 361 项零重复 ID 命令中心（分类胶囊筛选、多词空格 AND 搜索、最近使用排序）；大屏 Qt 交互器（日历 `onDateClick`、分裂按钮 `onClick`/`onMenuSelect` 等）全栈对齐 `screen_runtime.js` 并向后兼容旧信号槽别名，前端核心模块零重复类方法守护。
 
 ### 四、多源数据中心、时序高频采集、NL2SQL 与边缘断网同步
 - **26 类数据源 + 7 套开箱示范库（81 个语义数据集）**：支持主流关系库、DuckDB、TDengine / InfluxDB v2 / ClickHouse、WebSocket / MQTT、REST API 与 Excel/CSV 本地建表；支持跨库联邦 JOIN、可视化 Query Builder、动态时间变量与物化缓存。
@@ -88,9 +90,10 @@
 - **AI 照片一键解构大屏模板（v23.2）**：在 AI 控制台上传或 `Ctrl+V` 粘贴任意大屏效果图/现场照片，一键自动拆解为**底图/背景样式**（柔化氛围底图 / 原图透底参照 / 纯皮肤底纹）+ **原图视觉主体羽化裁切图层** + **系列透明/玻璃态可编辑可视化组件**（保留演示初值、单位、主色与真实导航项），自动加载进大屏设计器并通过「待绑数据」角标点击直达业务数据集关联。
 - **专业 AI 控制台窗口**：支持五向自由缩放/最大化、100% 跟随主画面 14 套主题实时换肤、左侧历史指令栏（嵌入/悬浮/调宽/筛选/二次确认删除）、日志/独立结果页/宽窗分屏、多指令自动排队与 **`↳ 插入当前`（Steer）实时纠偏**、协作中止及高危 MCP 工具人工审批卡。
 - **≥50 人真并发隔离后端**：原生适配 DeepSeek V3 / R1（R1 自适应 ≥90s 超时与 ≥4096 `max_tokens`）及 Ollama，采用 `async` 非阻塞 SSE 桥接、**96 并发执行池 / 2048 活跃会话 / 128 HTTP 连接池**、物理隔离独立历史库 `data/ai_history.db`（WAL + 写锁）与 `client_id` 强会话隔离，实测 60 人真并发零串话、零锁库。
-- **全功能标准 MCP Server v22.3.0**：支持 **Streamable HTTP**（`/mcp`、`/api/mcp`）与 STDIO 双模，封装 **16 模块 61 项 `<module>_<action>` 工具**（含 9 个 `website_*` 建站工具与 2 个 `widget_*` 目录工具）、11 静态资源、6 资源模板、6 Prompts 及 9 项高危写库/控机/删站二次确认护栏，详见 [MCP 接入指南](docs/integrations/mcp/README.md)。
+- **零依赖标准库 MCP Server v22.3.0（`2026-07-28` 无状态协议）**：纯 Python 标准库实现 JSON-RPC 2.0，支持最新 **`2026-07-28` 无状态协议**（`server/discover` 及信封元数据，兼容 `2025-11-25`/`2025-06-18`/`2025-03-26`/`2024-11-05`），提供 **Streamable HTTP**（`/mcp`、`/api/mcp`、`GET /api/mcp/info`）与 STDIO 双模；封装 **16 模块 65 项 `<module>_<action>` 工具**（含 61 项核心业务工具与 4 项按天运行日志治理工具 `platform_list_runtime_log_files`、`platform_query_runtime_log_content`、`platform_get_runtime_log_retention`、`platform_set_runtime_log_retention`）、11 静态资源、6 资源模板、6 Prompts 及 9 项高危写库/控机/删站二次确认护栏，详见 [MCP 接入指南](docs/integrations/mcp/README.md)。
 
-### 六、企业级治理、四端自适应与 A4 离线说明书
+### 六、企业级治理、按天运行日志、四端自适应与 A4 离线说明书
+- **按天运行日志与告警治理**：内置 `backend/services/runtime_log.py`，按天切分 `.log` 文件并默认执行 **90 天留存**与自动清理，覆盖报表引擎、文档引擎、公式计算、定时调度、时序采集、实时推送与边缘同步等异常告警；提供独立 Web 日志查看页（`/runtime-logs`）及 `/api/system/runtime-logs/{files,read,download,config,cleanup}` 接口，并同步接入 MCP 日志治理工具。
 - **一次开发四端自适应**：PC 工作台 / 移动 H5 单列流式卡片 / 1080P-4K 大屏墙无框铺满 / 企业独立门户网站。
 - **安全与多语主题**：RBAC/ACL/RLS、SSRF 防护、OIDC/企微/钉钉/飞书 SSO、历史版本 Diff 回滚、**`.rpkg.zip` 跨环境迁移包（同步导出/导入数据源数据库连接、AI 与系统 API 配置，支持完整密钥或脱敏双模式）**、14 套主题体系、简体中文（`zh-CN`）/ English（`en-US`）/ Русский（`ru-RU`）实时切换；内置 **14 章 70 节 169 张零超宽实景图 A4 打印版说明书**（`/help`）。
 
@@ -98,34 +101,43 @@
 
 ## 快速启动与部署
 
-> 运行环境要求：**Python 3.11+**（推荐使用 Python 3.11 独立 `.venv` 虚拟环境，避免影响系统其他 Python 服务）。
+> 运行环境要求：**Python 3.11+**（推荐使用 Python 3.11 独立 `.venv` 虚拟环境）。默认主机、工作区与多服务端口统一由 `config.py` 管理（优先继承上级 `D:\codex\config.py`，默认端口：`web=18085`、`print_bridge=18099`、`standalone=8088`），支持 `--workspace` / `--runtime` / `--scene` / `--host` / `--port` 覆盖。
 
-```bash
-# 1. 使用 Python 3.11 创建并启用项目虚拟环境（Windows PowerShell 示例）
+```powershell
+# 1. 创建 Python 3.11 虚拟环境并安装依赖（首次）
 D:\Python\Python311\python.exe -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe run.py
 
-# 2. 容器部署（内置 python:3.11-slim）
+# 2. 推荐：一键后台脱离终端启动 Web 服务（关闭窗口不退出，默认端口 18085）
+.\start.ps1
+# 或前台调试模式（亦支持 python run.py --daemon / --foreground）
+.\start.ps1 -Foreground
+
+# 3. 可选：启动后台打印桥接服务（默认 18099）或独立导出站（默认 8088，均支持 --daemon / --foreground）
+.\.venv\Scripts\python.exe tools/print_bridge.py --daemon
+
+# 4. 容器部署（内置 python:3.11-slim）
 docker compose up -d --build
 
-# 3. 打包单文件便携版（需安装 pyinstaller）
+# 5. 打包单文件便携版（需安装 pyinstaller）
 .\.venv\Scripts\python.exe scripts/build_portable.py
 
-# 4. 运行全量自动化测试（157 项）
+# 6. 运行全量自动化测试
 .\.venv\Scripts\python.exe -m pytest -q
 
-# 5. 校验前端 ES Module 导入闭环并生成生产 GZip 清单
+# 7. 校验前端 ES Module 导入闭环并生成生产 GZip 清单
 .\.venv\Scripts\python.exe scripts/build_frontend.py
 
-# 6. 启动标准 MCP Server（推荐 Streamable HTTP：http://127.0.0.1:18085/mcp，或本地 STDIO / HTTP 桥接）
+# 8. 接入标准 MCP Server（推荐 Streamable HTTP：http://127.0.0.1:18085/mcp，或本地 STDIO / HTTP 桥接）
 .\.venv\Scripts\python.exe scripts/run_mcp.py --url http://127.0.0.1:18085/mcp
 
-# 7. 按需安装外部数据库/时序/实时驱动
+# 9. 按需安装外部数据库/时序/实时驱动
 .\.venv\Scripts\python.exe -m pip install -e ".[pg,mysql,timeseries,nosql]"
 ```
 
-- **默认访问**：`http://127.0.0.1:18085`
+- **默认访问**：`http://127.0.0.1:18085`（打印桥接默认 `18099`，独立导出站默认 `8088`）
+- **运行日志查看页**：`http://127.0.0.1:18085/runtime-logs`
+- **MCP 端点与元信息**：`http://127.0.0.1:18085/mcp`（别名 `/api/mcp`，元信息 `/api/mcp/info`）
 - **A4 使用说明书**：`http://127.0.0.1:18085/help`
 - **示范独立网站**：`http://127.0.0.1:18085/site/site_general_bi`（及 `site_power_grid`、`site_city_energy`、`site_zero_carbon`、`site_microgrid`、`site_exhibition_wall`）
 - **默认演示账号**：`admin / admin123`、`viewer / viewer123`
