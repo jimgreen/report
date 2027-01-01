@@ -102,9 +102,20 @@ def _run_http_bridge(endpoint_url: str, token: str = "") -> None:
             _write_stdout_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}})
             continue
 
+        proto_ver = "2026-07-28"
+        if isinstance(req_obj, dict):
+            params = req_obj.get("params")
+            if isinstance(params, dict):
+                meta = params.get("_meta")
+                if isinstance(meta, dict):
+                    mv = meta.get("io.modelcontextprotocol/protocolVersion")
+                    if isinstance(mv, str) and mv.strip():
+                        proto_ver = mv.strip()
+
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": proto_ver,
         }
         if session_id:
             headers["Mcp-Session-Id"] = session_id

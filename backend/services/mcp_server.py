@@ -117,8 +117,23 @@ from backend.services.web_site_service import (
     update_web_site,
 )
 
-SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-03-26", "2024-11-05")
-MCP_PROTOCOL_VERSION = "2025-03-26"
+LATEST_PROTOCOL_VERSION: str = "2026-07-28"
+MODERN_PROTOCOL_VERSIONS: tuple[str, ...] = ("2026-07-28",)
+HANDSHAKE_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+MCP_PROTOCOL_VERSION: str = LATEST_PROTOCOL_VERSION
+PROTOCOL_VERSION_META_KEY: str = "io.modelcontextprotocol/protocolVersion"
+CLIENT_CAPABILITIES_META_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+CLIENT_INFO_META_KEY: str = "io.modelcontextprotocol/clientInfo"
+SERVER_INFO_META_KEY: str = "io.modelcontextprotocol/serverInfo"
+ERR_HEADER_MISMATCH: int = -32020
+ERR_UNSUPPORTED_PROTOCOL_VERSION: int = -32022
 SERVER_INFO: dict[str, Any] = {
     "name": "report-mcp-server",
     "version": "22.3.0",
@@ -3297,14 +3312,103 @@ def _get_prompt(name: str, args: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"未知 Prompt: {name}")
 
 
-# ======================== JSON-RPC 2.0 调度核心 ========================
+# ======================== JSON-RPC 2.0 调度核心（MCP 2026-07-28 无状态一等公民 + 向下兼容） ========================
+
+_SERVER_CAPABILITIES: dict[str, Any] = {
+    "tools": {"listChanged": False},
+    "resources": {"subscribe": False, "listChanged": False},
+    "prompts": {"listChanged": False},
+}
+
+_SERVER_INSTRUCTIONS: str = (
+    "Report 平台标准 MCP 服务：所有工具均按 `<module>_<action>` 命名。"
+    "标注 `[高危·...]` 的写库/控机/删除/回滚工具必须先向用户确认并显式传 `confirm: true` 才可执行。"
+)
 
 
-def _negotiate_protocol_version(params: dict[str, Any]) -> str:
-    requested = str(params.get("protocolVersion") or "").strip()
+def _negotiate_protocol_version(params: dict[str, Any], header_ver: str | None = None) -> str:
+    requested = str(params.get("protocolVersion") or header_ver or "").strip()
     if requested in SUPPORTED_PROTOCOL_VERSIONS:
         return requested
     return MCP_PROTOCOL_VERSION
+
+
+def _stamp_modern_result(result: Any, *, apply_modern_envelope: bool) -> Any:
+    if not apply_modern_envelope or not isinstance(result, dict):
+        return result
+    stamped = dict(result)
+    stamped.setdefault("resultType", "complete")
+    raw_meta = stamped.get("_meta")
+    if raw_meta is None:
+        stamped["_meta"] = {SERVER_INFO_META_KEY: dict(SERVER_INFO)}
+    elif isinstance(raw_meta, dict):
+        meta_copy = dict(raw_meta)
+        if meta_copy.get(SERVER_INFO_META_KEY) is None:
+            meta_copy[SERVER_INFO_META_KEY] = dict(SERVER_INFO)
+        stamped["_meta"] = meta_copy
+    return stamped
+
+
+def _resolve_request_protocol(
+    method: str,
+    params: dict[str, Any],
+    protocol_version_header: str | None = None,
+) -> tuple[str, bool, tuple[int, str, Any] | None]:
+    header_ver = str(protocol_version_header or "").strip() or None
+    raw_meta = params.get("_meta")
+    meta_ver: str | None = None
+    if isinstance(raw_meta, dict) and PROTOCOL_VERSION_META_KEY in raw_meta:
+        raw_mv = raw_meta.get(PROTOCOL_VERSION_META_KEY)
+        if raw_mv is not None:
+            if not isinstance(raw_mv, str) or not raw_mv.strip():
+                return (
+                    MCP_PROTOCOL_VERSION,
+                    False,
+                    (-32602, f"params._meta[{PROTOCOL_VERSION_META_KEY!r}] 必须为非空字符串", None),
+                )
+            meta_ver = raw_mv.strip()
+
+    if header_ver and meta_ver and header_ver != meta_ver:
+        return (
+            MCP_PROTOCOL_VERSION,
+            False,
+            (
+                ERR_HEADER_MISMATCH,
+                "MCP-Protocol-Version 请求头与 params._meta['io.modelcontextprotocol/protocolVersion'] 不一致",
+                {"header": header_ver, "meta": meta_ver},
+            ),
+        )
+
+    if method == "initialize":
+        if header_ver and header_ver not in SUPPORTED_PROTOCOL_VERSIONS:
+            return (
+                MCP_PROTOCOL_VERSION,
+                False,
+                (
+                    ERR_UNSUPPORTED_PROTOCOL_VERSION,
+                    "Unsupported protocol version",
+                    {"supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": header_ver},
+                ),
+            )
+        return _negotiate_protocol_version(params, header_ver=header_ver), False, None
+
+    requested = meta_ver or header_ver
+    if requested is not None and requested not in SUPPORTED_PROTOCOL_VERSIONS:
+        return (
+            MCP_PROTOCOL_VERSION,
+            False,
+            (
+                ERR_UNSUPPORTED_PROTOCOL_VERSION,
+                "Unsupported protocol version",
+                {"supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": requested},
+            ),
+        )
+
+    effective = requested or MCP_PROTOCOL_VERSION
+    explicit_modern = (method == "server/discover") or (
+        requested is not None and effective in MODERN_PROTOCOL_VERSIONS
+    )
+    return effective, explicit_modern, None
 
 
 def _run_tool_safe(raw_name: str, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -3327,15 +3431,17 @@ def _run_tool_safe(raw_name: str, args: dict[str, Any]) -> tuple[dict[str, Any],
         return {"error": str(exc), "tool": tool.name, "module": tool.module}, True
 
 
-def handle_mcp_rpc(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """处理单条 MCP JSON-RPC 2.0 请求。
-
-    按 MCP 与 JSON-RPC 2.0 规范：
-    - 无 `id` 的 Notification（如 `notifications/initialized`）处理后返回 `None`（HTTP 返回 202，STDIO 不回写 stdout）。
-    - 携带 `id` 的请求返回标准 JSON-RPC 2.0 响应字典。
-    """
+def _handle_mcp_rpc_ex(
+    payload: dict[str, Any],
+    *,
+    protocol_version_header: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """处理单条 MCP JSON-RPC 2.0 请求，返回 ``(response_or_None, effective_protocol_version)``。"""
     if not isinstance(payload, dict):
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+        return (
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+            MCP_PROTOCOL_VERSION,
+        )
 
     has_id = "id" in payload
     req_id = payload.get("id")
@@ -3344,29 +3450,42 @@ def handle_mcp_rpc(payload: dict[str, Any]) -> dict[str, Any] | None:
 
     # JSON-RPC 响应包或纯通知
     if not method:
-        return None if not has_id else {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Missing method"}}
+        return (
+            None if not has_id else {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Missing method"}},
+            MCP_PROTOCOL_VERSION,
+        )
+
+    effective_ver, explicit_modern, proto_err = _resolve_request_protocol(
+        method, params, protocol_version_header=protocol_version_header
+    )
+    if proto_err is not None:
+        code, msg, data = proto_err
+        err_obj: dict[str, Any] = {"code": code, "message": msg}
+        if data is not None:
+            err_obj["data"] = data
+        return {"jsonrpc": "2.0", "id": req_id, "error": err_obj}, effective_ver
 
     if method.startswith("notifications/"):
         if not has_id:
-            return None
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}}
+            return None, effective_ver
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}}, effective_ver
 
     try:
-        if method == "initialize":
-            version = _negotiate_protocol_version(params)
+        if method == "server/discover":
             result: dict[str, Any] = {
-                "protocolVersion": version,
-                "capabilities": {
-                    "tools": {"listChanged": False},
-                    "resources": {"subscribe": False, "listChanged": False},
-                    "prompts": {"listChanged": False},
-                },
-                "serverInfo": SERVER_INFO,
-                "instructions": (
-                    "Report 平台标准 MCP 服务：所有工具均按 `<module>_<action>` 命名。"
-                    "标注 `[高危·...]` 的写库/控机/删除/回滚工具必须先向用户确认并显式传 `confirm: true` 才可执行。"
-                ),
+                "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+                "capabilities": dict(_SERVER_CAPABILITIES),
+                "instructions": _SERVER_INSTRUCTIONS,
             }
+            explicit_modern = True
+        elif method == "initialize":
+            result = {
+                "protocolVersion": effective_ver,
+                "capabilities": dict(_SERVER_CAPABILITIES),
+                "serverInfo": dict(SERVER_INFO),
+                "instructions": _SERVER_INSTRUCTIONS,
+            }
+            explicit_modern = False
         elif method == "ping":
             result = {}
         elif method == "tools/list":
@@ -3377,7 +3496,7 @@ def handle_mcp_rpc(payload: dict[str, Any]) -> dict[str, Any] | None:
             try:
                 data, is_err = _run_tool_safe(tname, targs)
             except KeyError as exc:
-                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
+                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}, effective_ver
             result = {
                 "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, default=str)}],
                 "structuredContent": data,
@@ -3401,46 +3520,88 @@ def handle_mcp_rpc(payload: dict[str, Any]) -> dict[str, Any] | None:
             pargs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             result = _get_prompt(pname, pargs)
         else:
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": {"code": -32601, "message": f"Method not found: {method}"},
-            }
+            return (
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32601, "message": f"Method not found: {method}"},
+                },
+                effective_ver,
+            )
         if not has_id:
-            return None
-        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+            return None, effective_ver
+        final_res = _stamp_modern_result(result, apply_modern_envelope=explicit_modern)
+        return {"jsonrpc": "2.0", "id": req_id, "result": final_res}, effective_ver
     except Exception as exc:
         if not has_id:
-            return None
-        return {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "error": {"code": -32000, "message": str(exc)},
-        }
+            return None, effective_ver
+        return (
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": str(exc)},
+            },
+            effective_ver,
+        )
 
 
-def handle_mcp_http_payload(raw_payload: Any) -> tuple[Any, bool, bool]:
+def handle_mcp_rpc(
+    payload: dict[str, Any],
+    *,
+    protocol_version_header: str | None = None,
+) -> dict[str, Any] | None:
+    """处理单条 MCP JSON-RPC 2.0 请求。
+
+    按 MCP 与 JSON-RPC 2.0 规范：
+    - 无 `id` 的 Notification（如 `notifications/initialized`）处理后返回 `None`（HTTP 返回 202，STDIO 不回写 stdout）。
+    - 携带 `id` 的请求返回标准 JSON-RPC 2.0 响应字典。
+    """
+    resp, _ver = _handle_mcp_rpc_ex(payload, protocol_version_header=protocol_version_header)
+    return resp
+
+
+def handle_mcp_http_payload_ex(
+    raw_payload: Any,
+    *,
+    protocol_version_header: str | None = None,
+) -> tuple[Any, bool, bool, str]:
     """处理 Streamable HTTP JSON-RPC 载荷（兼容单条对象或批量数组）。
 
-    返回 `(response_body_or_none, is_initialize, negotiated_version_override)`。
+    返回 ``(response_body_or_none, is_initialize, is_batch, effective_protocol_version)``。
     """
     if isinstance(raw_payload, dict):
         is_init = str(raw_payload.get("method") or "") == "initialize"
-        resp = handle_mcp_rpc(raw_payload)
-        return resp, is_init, False
+        resp, eff_ver = _handle_mcp_rpc_ex(raw_payload, protocol_version_header=protocol_version_header)
+        return resp, is_init, False, eff_ver
 
     if isinstance(raw_payload, list) and len(raw_payload) > 0:
         if len(raw_payload) > 50:
             raise ValueError("批量 JSON-RPC 单次请求条数不得超过 50 条")
         is_init = any(isinstance(item, dict) and item.get("method") == "initialize" for item in raw_payload)
         out: list[dict[str, Any]] = []
+        eff_ver = MCP_PROTOCOL_VERSION
         for item in raw_payload:
-            r = handle_mcp_rpc(item)
+            r, eff_ver = _handle_mcp_rpc_ex(item, protocol_version_header=protocol_version_header)
             if r is not None:
                 out.append(r)
-        return (out if out else None), is_init, True
+        return (out if out else None), is_init, True, eff_ver
 
     raise ValueError("无效的 JSON-RPC 请求体：必须为对象或非空数组")
+
+
+def handle_mcp_http_payload(
+    raw_payload: Any,
+    *,
+    protocol_version_header: str | None = None,
+) -> tuple[Any, bool, bool]:
+    """处理 Streamable HTTP JSON-RPC 载荷（兼容单条对象或批量数组）。
+
+    返回 `(response_body_or_none, is_initialize, is_batch)`。
+    """
+    resp, is_init, is_batch, _eff_ver = handle_mcp_http_payload_ex(
+        raw_payload, protocol_version_header=protocol_version_header
+    )
+    return resp, is_init, is_batch
 
 
 def get_mcp_server_metadata(base_url: str) -> dict[str, Any]:

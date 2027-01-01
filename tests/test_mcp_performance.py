@@ -21,15 +21,17 @@ def test_mcp_http_fast_latency_and_audit_consistency() -> None:
 
         cases = [
             {"jsonrpc": "2.0", "id": 1, "method": "ping"},
-            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "widget_catalog", "arguments": {}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "dataset_list", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "server/discover"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "widget_catalog", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "dataset_list", "arguments": {}}},
         ]
         t0 = time.perf_counter()
         for idx in range(10):
             body = cases[idx % len(cases)]
-            resp = client.post("/api/mcp", json=body)
+            resp = client.post("/api/mcp", json=body, headers={"MCP-Protocol-Version": "2026-07-28"})
             assert resp.status_code == 200
+            assert resp.headers.get("mcp-protocol-version") == "2026-07-28"
         avg_ms = ((time.perf_counter() - t0) * 1000.0) / 10.0
         assert avg_ms < 50.0, f"HTTP MCP average latency too slow: {avg_ms:.1f} ms"
 

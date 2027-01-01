@@ -25,11 +25,14 @@ from backend.services.datasource_service import (
 from backend.services.diff_service import compute_version_diff
 from backend.services.document_engine import render_document
 from backend.services.mcp_server import (
+    ERR_HEADER_MISMATCH,
+    ERR_UNSUPPORTED_PROTOCOL_VERSION,
     MCP_PROTOCOL_VERSION,
     MCP_TOOLS,
     SERVER_INFO,
     get_mcp_server_metadata,
     handle_mcp_http_payload,
+    handle_mcp_http_payload_ex,
     handle_mcp_rpc,
     mcp_session_manager,
 )
@@ -378,13 +381,15 @@ async def _mcp_streamable_post(request: Request) -> Response:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"无效的 JSON 请求体: {exc}") from exc
 
+    proto_header = (request.headers.get("mcp-protocol-version") or "").strip() or None
     try:
-        resp_body, is_init, _is_batch = await asyncio.to_thread(handle_mcp_http_payload, payload)
+        resp_body, is_init, _is_batch, protocol_ver = await asyncio.to_thread(
+            handle_mcp_http_payload_ex, payload, protocol_version_header=proto_header
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     session_id = (request.headers.get("mcp-session-id") or "").strip()
-    protocol_ver = MCP_PROTOCOL_VERSION
     if isinstance(resp_body, dict) and isinstance(resp_body.get("result"), dict):
         pv = resp_body["result"].get("protocolVersion")
         if pv:
@@ -406,10 +411,18 @@ async def _mcp_streamable_post(request: Request) -> Response:
     if resp_body is None:
         return Response(status_code=202, headers=headers)
 
+    http_status = 200
+    if isinstance(resp_body, dict) and isinstance(resp_body.get("error"), dict):
+        if resp_body["error"].get("code") in (ERR_HEADER_MISMATCH, ERR_UNSUPPORTED_PROTOCOL_VERSION):
+            http_status = 400
+
     accept = (request.headers.get("accept") or "").lower()
     want_sse = (
-        request.query_params.get("stream") in ("1", "true")
-        or ("text/event-stream" in accept and "application/json" not in accept)
+        http_status == 200
+        and (
+            request.query_params.get("stream") in ("1", "true")
+            or ("text/event-stream" in accept and "application/json" not in accept)
+        )
     )
     if want_sse:
         frames = resp_body if isinstance(resp_body, list) else [resp_body]
@@ -421,7 +434,7 @@ async def _mcp_streamable_post(request: Request) -> Response:
         headers["X-Accel-Buffering"] = "no"
         return StreamingResponse(_sse_gen(), media_type="text/event-stream", headers=headers)
 
-    return JSONResponse(content=resp_body, headers=headers)
+    return JSONResponse(status_code=http_status, content=resp_body, headers=headers)
 
 
 async def _mcp_streamable_get(request: Request) -> Response:

@@ -386,3 +386,87 @@ def test_mcp_v223_website_and_widget_shape_tools() -> None:
         assert "result" in rr and len(rr["result"]["contents"][0]["text"]) > 20
     pr = _rpc("/mcp", "prompts/get", {"name": "build_website_from_scene", "arguments": {"scene_code": "power_grid"}}).json()
     assert "website_package" in pr["result"]["messages"][0]["content"]["text"]
+
+
+def test_mcp_2026_07_28_discover_and_stateless_envelope() -> None:
+    """验证 MCP 2026-07-28 无状态单次调用、server/discover 与协议头/_meta 校验。"""
+    meta_2026 = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "modern-pytest", "version": "1.0"},
+    }
+    for ep in ("/mcp", "/api/mcp"):
+        # 1. GET 元信息返回最新协议版本 2026-07-28
+        g = client.get(ep)
+        assert g.status_code == 200
+        assert g.headers.get("mcp-protocol-version") == "2026-07-28"
+        assert g.json()["protocol_version"] == "2026-07-28"
+        assert g.json()["supported_protocol_versions"][0] == "2026-07-28"
+
+        # 2. 无需 initialize / Mcp-Session-Id，直接调用 server/discover
+        disc_r = _rpc(
+            ep,
+            "server/discover",
+            {"_meta": meta_2026},
+            req_id=201,
+            headers={"MCP-Protocol-Version": "2026-07-28"},
+        )
+        assert disc_r.status_code == 200
+        assert disc_r.headers.get("mcp-protocol-version") == "2026-07-28"
+        assert not disc_r.headers.get("mcp-session-id")
+        disc_res = disc_r.json()["result"]
+        assert disc_res["supportedVersions"][0] == "2026-07-28"
+        assert disc_res["resultType"] == "complete"
+        assert disc_res["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "report-mcp-server"
+
+        # 3. 无需会话直接调用 tools/list 与 tools/call
+        tl_r = _rpc(
+            ep,
+            "tools/list",
+            {"_meta": meta_2026},
+            req_id=202,
+            headers={"MCP-Protocol-Version": "2026-07-28"},
+        )
+        assert tl_r.status_code == 200
+        assert tl_r.headers.get("mcp-protocol-version") == "2026-07-28"
+        tl_res = tl_r.json()["result"]
+        assert len(tl_res["tools"]) >= 40
+        assert tl_res["resultType"] == "complete"
+        assert tl_res["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "report-mcp-server"
+
+        tc_r = _rpc(
+            ep,
+            "tools/call",
+            {"name": "report_eval_python", "arguments": {"formula": "=PY(2+3)"}, "_meta": meta_2026},
+            req_id=203,
+            headers={"MCP-Protocol-Version": "2026-07-28"},
+        )
+        assert tc_r.status_code == 200
+        tc_res = tc_r.json()["result"]
+        assert tc_res["isError"] is False
+        assert tc_res["structuredContent"]["result"] == 5
+        assert tc_res["resultType"] == "complete"
+
+        # 4. Header 与 _meta 冲突 -> HTTP 400 + -32020
+        mm_r = _rpc(
+            ep,
+            "ping",
+            {"_meta": meta_2026},
+            req_id=204,
+            headers={"MCP-Protocol-Version": "2025-03-26"},
+        )
+        assert mm_r.status_code == 400
+        assert mm_r.json()["error"]["code"] == -32020
+
+        # 5. 不支持的协议版本 -> HTTP 400 + -32022
+        us_r = _rpc(
+            ep,
+            "ping",
+            {},
+            req_id=205,
+            headers={"MCP-Protocol-Version": "2099-01-01"},
+        )
+        assert us_r.status_code == 400
+        us_err = us_r.json()["error"]
+        assert us_err["code"] == -32022
+        assert "2026-07-28" in us_err["data"]["supported"]
