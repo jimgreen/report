@@ -1,6 +1,6 @@
 # Report 平台标准 MCP Server 接入指南
 
-Report v22.6 内置完整的 **MCP（Model Context Protocol, JSON-RPC 2.0, `2025-03-26` / 向下兼容 `2024-11-05`）** 服务端（MCP Server **v22.3.0**），将平台全部核心能力按 **16 个模块**封装为 **61 项标准 AI 工具（Tools）**、**11 项静态资源（Resources）**、**6 项资源模板（Resource Templates）** 与 **6 项提示词模板（Prompts）**。
+Report v22.6 内置完整的 **MCP（Model Context Protocol, JSON-RPC 2.0, `2026-07-28` 无状态协议，支持 `server/discover` 及 `2025-11-25`/`2025-06-18`/`2025-03-26`/`2024-11-05`）** 服务端（MCP Server **v22.3.0**），将平台全部核心能力按 **16 个模块**封装为 **61 项标准 AI 工具（Tools）**、**11 项静态资源（Resources）**、**6 项资源模板（Resource Templates）** 与 **6 项提示词模板（Prompts）**。
 
 ---
 
@@ -100,7 +100,8 @@ curl http://127.0.0.1:18085/api/mcp/info
 curl -i -X POST http://127.0.0.1:18085/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
+  -H "MCP-Protocol-Version: 2026-07-28" -H "MCP-Method: server/discover" \
+-d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"curl","version":"1.0"}}}}'
 
 # 3. 列出全部模块化工具
 curl -X POST http://127.0.0.1:18085/mcp \
